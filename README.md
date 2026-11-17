@@ -48,9 +48,14 @@ need neither Pillow nor fonts.
 
 ## Tests
 
+See [platform integration and validation](PLATFORM-VALIDATION.md) for kernel
+overrides, watchdog policy, remaining thermal/SSH work and device checks.
+
 ```
 make test
 ```
 
 Checks the framebuffer format, layout, bar updates and animator, the
 initramfs slot choice and the order of the boot checkpoints.
+Set `ONEKVM_PICOKVM_KERNEL` to a kernel checkout to also run offline OTP and
+stable-MAC helper tests with mocked hardware and hashing.
