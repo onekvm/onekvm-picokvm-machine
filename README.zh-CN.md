@@ -12,7 +12,7 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | `onekvm-picokvm-init` | `init` | initramfs `/init`：接着 U-Boot 的启动画面推进进度条，挂载 U-Boot 所选槽位的根分区并启动 systemd |
 | `onekvm-boot-splash` | `boot-splash/` | 屏幕上的启动画面、进度条及其动画，供 initramfs、根系统和屏幕服务使用 |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | 根系统启动过程中推进进度条的单元 |
-| `onekvm-machine-picokvm` | `machine`、`machine.json`、`mnt-storage.mount`、`onekvm-picokvm-storage.service`、`picokvm-prepare-storage` | 机型标识，以及挂载到 `/mnt/storage` 的 userdata 分区 |
+| `onekvm-machine-picokvm` | `machine`、`machine.json`、`onekvm-picokvm-storage.service`、`picokvm-prepare-storage` | 机型标识；initramfs 未能挂载 userdata 时将其格式化并挂到 `/mnt/storage` |
 
 ## 启动
 
@@ -20,7 +20,7 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | --- | --- |
 | OneKVM U-Boot（`u-boot-rv1106`） | 画出带空进度条的启动画面，读完槽位启动镜像填到 2%，启动 Linux 前填到 4%；给屏幕节点加 `onekvm,boot-logo`，并把 `rauc.slot` 设为所加载的槽位 |
 | Linux `fb_st7789v` | 保留 U-Boot 的画面：不复位屏幕，不发送空白首帧 |
-| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；以 ext4 挂载 `system_a`（`mmcblk1p9`）或 `system_b`（`mmcblk1p10`），标记 `storage` 后 `switch_root` |
+| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；以 ext4 挂载 `system_a`（`mmcblk1p9`）或 `system_b`（`mmcblk1p10`），并把 userdata（`mmcblk1p11`）挂到 `/mnt/storage`，标记 `storage` 后 `switch_root` |
 | `onekvm-boot-progress-*.service` | 依次标记 `early`、`sysinit`、`basic` |
 | 屏幕服务 | 标记 `screen`，运行 `onekvm-boot-splash finish` 后画出第一帧 |
 

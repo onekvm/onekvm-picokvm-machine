@@ -12,7 +12,7 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 | `onekvm-picokvm-init` | `init` | Initramfs `/init`: continues the U-Boot boot screen and keeps its bar moving, mounts the root of the slot U-Boot loaded and starts systemd |
 | `onekvm-boot-splash` | `boot-splash/` | Boot screen, boot bar and its animator on the panel, for the initramfs, the root system and the screen service |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | Units that advance the boot bar while the root system starts |
-| `onekvm-machine-picokvm` | `machine`, `machine.json`, `mnt-storage.mount`, `onekvm-picokvm-storage.service`, `picokvm-prepare-storage` | Machine identity and the userdata partition at `/mnt/storage` |
+| `onekvm-machine-picokvm` | `machine`, `machine.json`, `onekvm-picokvm-storage.service`, `picokvm-prepare-storage` | Machine identity; formats and mounts userdata at `/mnt/storage` when the initramfs could not |
 
 ## Boot
 
@@ -20,7 +20,7 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 | --- | --- |
 | OneKVM U-Boot (`u-boot-rv1106`) | Draws the boot screen with an empty bar, fills 2% once the slot's boot image is read and 4% before Linux starts. Marks the panel node `onekvm,boot-logo` and sets `rauc.slot` to the slot it loaded |
 | Linux `fb_st7789v` | Keeps the U-Boot screen: no panel reset, no empty first frame |
-| Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; mounts `system_a` (`mmcblk1p9`) or `system_b` (`mmcblk1p10`) as ext4, marks `storage` and runs `switch_root` |
+| Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; mounts `system_a` (`mmcblk1p9`) or `system_b` (`mmcblk1p10`) as ext4 and userdata (`mmcblk1p11`) at `/mnt/storage`, marks `storage` and runs `switch_root` |
 | `onekvm-boot-progress-*.service` | Mark `early`, `sysinit` and `basic` |
 | Screen service | Marks `screen`, runs `onekvm-boot-splash finish` and draws its first frame |
 

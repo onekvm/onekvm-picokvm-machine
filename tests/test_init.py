@@ -88,6 +88,26 @@ class BootBar(unittest.TestCase):
         self.assertLess(storage, next(i for i, line in enumerate(lines) if "exec switch_root" in line))
 
 
+
+class Storage(unittest.TestCase):
+    def test_userdata_is_mounted_after_the_root_and_before_switch_root(self):
+        lines = init_lines()
+        root = lines.index('mount -t ext4 -o rw "$root" /newroot || fail "slot $slot root mount failed"')
+        storage = lines.index("mount -t ext4 -o noatime /dev/mmcblk1p11 /newroot/mnt/storage ||")
+        self.assertLess(root, storage)
+        self.assertLess(storage, next(i for i, line in enumerate(lines) if 'mount --move "/$dir"' in line))
+        # A missing or unformatted userdata never stops the boot.
+        self.assertNotIn("fail", lines[storage + 1])
+
+    def test_the_root_system_only_prepares_userdata_the_initramfs_left(self):
+        lines = (ROOT / "onekvm-picokvm-storage.service").read_text().splitlines()
+        self.assertIn("ConditionPathIsMountPoint=!/mnt/storage", lines)
+        self.assertIn("Before=local-fs.target", lines)
+        self.assertIn("WantedBy=local-fs.target", lines)
+        # Waiting for udev's device unit is what the initramfs mount avoids.
+        self.assertFalse([line for line in lines if ".device" in line])
+        self.assertFalse((ROOT / "mnt-storage.mount").exists())
+
 class Checkpoints(unittest.TestCase):
     def test_checkpoints_follow_the_boot(self):
         names = [name for name, _, _ in checkpoints()]

@@ -58,6 +58,12 @@ wait_for "$root" 100 || fail "slot $slot root $root not found"
 mount -t ext4 -o rw "$root" /newroot || fail "slot $slot root mount failed"
 # Resolve absolute /sbin/init symlinks inside the real root, not the initramfs.
 chroot /newroot /bin/sh -c 'test -x /sbin/init' || fail 'root has no init'
+# userdata (mmcblk1p11) holds /mnt/storage. Mounting it here means systemd
+# does not wait for udev to announce the partition. When this fails, for
+# example on a card with no file system there yet,
+# onekvm-picokvm-storage.service prepares and mounts it.
+mount -t ext4 -o noatime /dev/mmcblk1p11 /newroot/mnt/storage ||
+    echo 'OneKVM PicoKVM: userdata not mounted here; the system prepares it'
 # Before /dev moves; the root system's units mark the next checkpoints.
 [ -z "$splash" ] || onekvm-boot-splash progress storage || :
 for dir in dev proc sys run; do
