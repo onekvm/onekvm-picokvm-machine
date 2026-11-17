@@ -1,0 +1,49 @@
+# onekvm-picokvm-machine
+
+[English](README.md) | 简体中文
+
+Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro`
+（`meta-onekvm-picokvm`，配方 `onekvm-machine-picokvm`）构建。
+
+## 软件包
+
+| 软件包 | 文件 | 内容 |
+| --- | --- | --- |
+| `onekvm-picokvm-init` | `init` | initramfs `/init`：接着 U-Boot 的启动画面推进进度条，挂载 U-Boot 所选槽位的根分区并启动 systemd |
+| `onekvm-boot-splash` | `boot-splash/` | 屏幕上的启动画面、进度条及其动画，供 initramfs、根系统和屏幕服务使用 |
+| `onekvm-boot-progress` | `boot-splash/systemd/` | 根系统启动过程中推进进度条的单元 |
+| `onekvm-machine-picokvm` | `machine`、`machine.json`、`mnt-storage.mount`、`onekvm-picokvm-storage.service`、`picokvm-prepare-storage` | 机型标识，以及挂载到 `/mnt/storage` 的 userdata 分区 |
+
+## 启动
+
+| 阶段 | 屏幕 |
+| --- | --- |
+| OneKVM U-Boot（`u-boot-rv1106`） | 画出带空进度条的启动画面，读完槽位启动镜像填到 2%，启动 Linux 前填到 4%；给屏幕节点加 `onekvm,boot-logo`，并追加 `rauc.slot=A` 或 `B` |
+| Linux `fb_st7789v` | 保留 U-Boot 的画面：不复位屏幕，不发送空白首帧 |
+| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；以 ext4 挂载 `system_a`（`mmcblk1p9`）或 `system_b`（`mmcblk1p10`），标记 `storage` 后 `switch_root` |
+| `onekvm-boot-progress-*.service` | 依次标记 `early`、`sysinit`、`basic` |
+| 屏幕服务 | 标记 `screen`，运行 `onekvm-boot-splash finish` 后画出第一帧 |
+
+initramfs 先看 `rauc.slot=`，再看原厂 U-Boot 的 `android_slotsufix=`，都没有时启动 A 槽。
+根分区挂载失败时在串口打印原因，10 秒后重启。
+
+## 启动画面
+
+`onekvm-boot-splash` 按屏幕本身的方向画在 240×240 RGB565 的 `fb_st7789v` 帧缓冲上，
+版式（172 行）、颜色和进度条与 NanoKVM Go（`onekvm-nanokvm-go-machine`）一致。
+`boot_stages[]` 中各检查点的百分比和时长按 PicoKVM 从 SD 卡启动的实测设定；
+两个检查点之间动画向下一个检查点推进，某一步比平时慢时逐渐放缓。
+
+`boot-splash/generate-assets.py`（Pillow、DejaVu Sans）由 `logo.png` 重新生成已提交的
+`assets.h`；加 `--uboot-header PATH` 时还会生成 U-Boot 用的完整启动画面，即
+`u-boot-rv1106/board/rockchip/evb_rv1106/picokvm_logo.h`。OE 构建和设备都不需要 Pillow 或字体。
+
+开发机上可用 `--output FILE.ppm` 渲染启动画面。
+
+## 测试
+
+```
+make test
+```
+
+检查帧缓冲格式、版式、进度条更新和动画、initramfs 的槽位选择以及各检查点的顺序。

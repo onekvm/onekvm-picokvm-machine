@@ -1,0 +1,68 @@
+#!/bin/sh
+# PicoKVM initramfs: keep the boot screen moving, mount the slot root from the
+# SD card and hand over to systemd.
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+mkdir -p /dev /proc /sys /run
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=0755,nodev,nosuid tmpfs /run
+mkdir -p /newroot
+
+fail() {
+    echo "OneKVM PicoKVM: $*; restarting in 10 s"
+    sleep 10
+    reboot -f
+}
+
+# wait_for PATH TENTHS: true once PATH exists, polling every 0.1 s.
+wait_for() {
+    tries=0
+    until [ -e "$1" ]; do
+        tries=$((tries + 1))
+        [ "$tries" -le "$2" ] || return 1
+        usleep 100000
+    done
+}
+
+# OneKVM U-Boot appends rauc.slot=A or B. The vendor U-Boot only passes its
+# A/B suffix; without either, boot slot A.
+boot_slot() {
+    slot= suffix=
+    for argument in $1; do
+        case "$argument" in
+            rauc.slot=A) slot=A ;;
+            rauc.slot=B) slot=B ;;
+            android_slotsufix=_a) suffix=A ;;
+            android_slotsufix=_b) suffix=B ;;
+        esac
+    done
+    echo "${slot:-${suffix:-A}}"
+}
+
+# U-Boot left its boot screen on the panel; the bar continues from there. The
+# animator keeps it moving, survives switch_root and stops when the screen
+# service runs `finish`. Display errors never stop boot.
+splash=
+if wait_for /dev/fb0 20 && onekvm-boot-splash --progress initramfs boot; then
+    splash=1
+    onekvm-boot-splash animate </dev/null >/dev/null 2>&1 &
+fi
+
+slot=$(boot_slot "$(cat /proc/cmdline)")
+root=/dev/mmcblk1p9
+[ "$slot" = B ] && root=/dev/mmcblk1p10
+wait_for "$root" 100 || fail "slot $slot root $root not found"
+mount -t ext4 -o rw "$root" /newroot || fail "slot $slot root mount failed"
+# Resolve absolute /sbin/init symlinks inside the real root, not the initramfs.
+chroot /newroot /bin/sh -c 'test -x /sbin/init' || fail 'root has no init'
+# Before /dev moves; the root system's units mark the next checkpoints.
+[ -z "$splash" ] || onekvm-boot-splash progress storage || :
+for dir in dev proc sys run; do
+    mkdir -p "/newroot/$dir"
+    mount --move "/$dir" "/newroot/$dir" || fail "cannot move $dir"
+done
+echo "OneKVM PicoKVM: starting slot $slot from $root"
+exec switch_root /newroot /sbin/init
+fail 'switch_root failed'

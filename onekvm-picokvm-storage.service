@@ -1,0 +1,12 @@
+[Unit]
+Description=Prepare the PicoKVM userdata partition
+DefaultDependencies=no
+ConditionKernelCommandLine=!onekvm.nfsroot=1
+BindsTo=dev-mmcblk1p11.device
+After=dev-mmcblk1p11.device
+Before=mnt-storage.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/onekvm/picokvm-prepare-storage /dev/mmcblk1p11

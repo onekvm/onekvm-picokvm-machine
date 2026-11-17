@@ -1,0 +1,15 @@
+[Unit]
+Description=OneKVM persistent storage
+# NFS development roots keep their own state.
+ConditionKernelCommandLine=!onekvm.nfsroot=1
+Requires=onekvm-picokvm-storage.service
+After=onekvm-picokvm-storage.service
+
+[Mount]
+What=/dev/mmcblk1p11
+Where=/mnt/storage
+Type=ext4
+Options=noatime
+
+[Install]
+WantedBy=local-fs.target
