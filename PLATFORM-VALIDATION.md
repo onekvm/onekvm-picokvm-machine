@@ -120,24 +120,31 @@ rounded), and manager interval `30s`. Run beyond twice the hardware timeout
 without an unintended reset. Test expiry only through the coordinator's
 separately authorized reset procedure, not by stopping feeds during acceptance.
 
-**Thermal remains unimplemented.** `rockchip_thermal.c` has no RV1106 match,
-conversion table or initialization sequence. The local reference DT gives
-TSADC at `0xff3c8000`, IRQ 97, clocks `CLK_TSADC`/`PCLK_TSADC`/`CLK_TSADC_TSEN`,
-resets `SRST_TSADC`/`SRST_P_TSADC`, and a 120000 mC CRU shutdown threshold.
-This does not justify inventing its ADC conversion or shutdown programming.
-Thermal/OF/Rockchip/cpufreq-cooling config remains enabled, but an unmatched
-DT node would not protect the board. Obtain the RV1106 vendor Linux driver
-or TRM, port its exact routines/binding, then add TSADC, CPU cooling cells
-and thermal zone/trips. Do not substitute RV1108/RK3568 compatibles. After
-that port, verify:
+**Thermal.** The kernel ports the vendor RV1106 TSADC as
+`rockchip,rv1106-tsadc`: the VO GRF TSEN and analog sequence, `Q_MAX`
+0x400, power-down flow control, `AUTO_Q_SEL_EN` and the vendor code table.
+Without `AUTO_Q_SEL_EN` readings are mirrored (about 5 C on an idle board
+near 50 C). Hardware TSHUT resets the SoC through the CRU at 120 C.
+`soc-thermal` throttles the CPU through cpufreq from 85 C (2 C hysteresis)
+and its 115 C critical trip reboots (`critical-action = "reboot"`): a halted
+board cannot power itself back on. The CPU node is `cpu@0`, matching the
+A7's MPIDR affinity, so cpufreq-dt and cacheinfo bind. The default governor
+is `performance`: U-Boot leaves the A7 at 1.2 GHz while the clock tree reads
+816 MHz, and throttling must return to 1.2 GHz, not a real 816 MHz.
 
 ```sh
 for zone in /sys/class/thermal/thermal_zone*; do cat "$zone/type" "$zone/temp"; done
 for device in /sys/class/thermal/cooling_device*; do cat "$device/type" "$device/cur_state"; done
+cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq
 ```
 
-Expect an RV1106 CPU zone with plausible millidegree readings and CPU cooling
-reacting to its passive trip. No such result is claimed by these changes.
+Expect `soc-thermal` near 53-55 C idle and about 61 C after minutes of
+1080p60 streaming, `cpufreq-cpu0` with four states and `performance` at
+1200000. A test kernel with `CONFIG_THERMAL_EMULATION` stepped cpufreq
+through 1104, 816, 600 and 408 MHz above 85 C, returned to 1.2 GHz below
+83 C, and at 116 C logged `HARDWARE PROTECTION reboot (Temperature too
+high)` before a normal reboot. Never test a shutdown path. Core reads the
+zone through `rv1106-temperature.json` in `/usr/share/onekvm/device-backends`.
 
 ## Lazy CMA
 
@@ -156,49 +163,20 @@ retention is disabled, use a separately authorized bounded-retention profile
 to exercise hits/reclaim and restore it afterward. Compatible repeats should
 increase `hits` when retention is enabled.
 
-## Dropbear: distro-side follow-up
+## Dropbear PTY sessions
 
-The snapshot has `TTY=y`, `UNIX98_PTYS=y` and devpts mounted with
-`gid=5,mode=620,ptmxmode=666`. The installed socket unit has neither
-`PrivateDevices` nor capability restrictions. Configure finds `fork` and
-musl `openpty`; musl uses `O_NOCTTY` for both ends. This does not support
-re-enabling legacy PTYs or changing devpts as the fix.
-
-Dropbear 2026.94 has an EOF race matching the recorded `TIOCSCTTY: I/O error`
-and disappearing `/dev/pts/N`: `ptycommand()` sets both channel FDs to the
-master with `bidir_fd=0`. Incoming SSH EOF makes `check_close()` close the
-write FD; `close_chan_fd()` thus closes the shared master/read FD. If this
-precedes child setup, Linux removes the slave pathname and the hung-up
-slave's ioctl returns EIO. This is source analysis, not a device-confirmed
-diagnosis. Compare on both affected machine types:
+Dropbear 2026.94 used the PTY master as both channel descriptors. An EOF from
+the client closed the write side and with it the master, so
+`ssh -tt host cmd </dev/null` hung up the command's terminal before it ran.
+The distro's Dropbear append writes through a duplicate of the master, as
+OpenSSH does; EOF then closes only the duplicate.
 
 ```sh
 ssh -tt root@PicoKVM 'tty; exec 3<>/dev/tty; echo ctty-ok' </dev/null
 sleep 10 | ssh -tt root@PicoKVM 'tty; exec 3<>/dev/tty; echo ctty-ok'
 ```
 
-If only closed stdin fails, patch Dropbear through the distro's existing
-owned recipe append, not this machine initramfs or kernel. In
-`src/common-channel.c:check_close()`, change the EOF-only condition from:
-
-```c
-(channel->recv_eof && !write_pending(channel))
-```
-
-to:
-
-```c
-(channel->recv_eof && !write_pending(channel) &&
- (channel->bidir_fd || channel->readfd != channel->writefd))
-```
-
-Keep the separate child-exited/flush handling. Do not set `bidir_fd=1` for
-PTYs: `shutdown()` is socket-only. Test interactive shells, both commands
-above, Ctrl-D, non-PTY EOF, output drain, exit status and disconnect cleanup.
-Both commands should print `/dev/pts/N` and `ctty-ok` after fixing the race.
-If held-open stdin also fails, collect `strace -ff -yy` of socket-activated
-Dropbear (`process,openat,close,dup,dup2,dup3,ioctl`) to identify the master
-close/hangup before selecting a different fix. No distro files were edited.
+Both print `/dev/pts/N` and `ctty-ok`.
 
 ## Offline validation and performance
 
@@ -223,4 +201,4 @@ and distro recipe expectations. Those unrelated tests were not changed.
 | Resident text/rodata, slab, idle MemAvailable | Not measured here | Not measured | Unknown; compare matched boots, three runs each |
 | Retained-lookup arm32 arrays | Estimated 1280 bytes | No arrays | Estimated storage removal; target frame size unmeasured |
 | Boot time, video quality/throughput, allocation latency | Not measured | Not measured | No performance improvement claimed |
-| MAC persistence, watchdog reset, thermal, PTY | Not exercised here | Not exercised here | Coordinator acceptance outstanding |
+| MAC persistence, watchdog reset | Not exercised here | Not exercised here | Coordinator acceptance outstanding |

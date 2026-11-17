@@ -49,7 +49,8 @@ need neither Pillow nor fonts.
 ## Tests
 
 See [platform integration and validation](PLATFORM-VALIDATION.md) for kernel
-overrides, watchdog policy, remaining thermal/SSH work and device checks.
+overrides, watchdog policy, thermal protection, SSH PTY sessions and device
+checks.
 
 ```
 make test
