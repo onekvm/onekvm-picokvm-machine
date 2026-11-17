@@ -126,8 +126,8 @@ static const struct {
     unsigned char percent;
     unsigned short next_ms;
 } boot_stages[] = {
-    { "initramfs", 10, 600 }, { "storage", 13, 4000 }, { "early", 23, 25000 },
-    { "sysinit", 80, 500 }, { "basic", 82, 1500 }, { "screen", 86, 6000 },
+    { "initramfs", 17, 500 }, { "storage", 18, 4200 }, { "early", 25, 30000 },
+    { "sysinit", 84, 500 }, { "basic", 85, 800 }, { "screen", 86, 7000 },
     { "done", 100, 0 },
 };
 enum { BOOT_STAGES = sizeof(boot_stages) / sizeof(boot_stages[0]) };

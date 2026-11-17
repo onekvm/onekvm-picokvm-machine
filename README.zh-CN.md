@@ -18,13 +18,14 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 
 | 阶段 | 屏幕 |
 | --- | --- |
-| OneKVM U-Boot（`u-boot-rv1106`） | 画出带空进度条的启动画面，读完槽位启动镜像填到 2%，启动 Linux 前填到 4%；给屏幕节点加 `onekvm,boot-logo`，并追加 `rauc.slot=A` 或 `B` |
+| OneKVM U-Boot（`u-boot-rv1106`） | 画出带空进度条的启动画面，读完槽位启动镜像填到 2%，启动 Linux 前填到 4%；给屏幕节点加 `onekvm,boot-logo`，并把 `rauc.slot` 设为所加载的槽位 |
 | Linux `fb_st7789v` | 保留 U-Boot 的画面：不复位屏幕，不发送空白首帧 |
 | initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；以 ext4 挂载 `system_a`（`mmcblk1p9`）或 `system_b`（`mmcblk1p10`），标记 `storage` 后 `switch_root` |
 | `onekvm-boot-progress-*.service` | 依次标记 `early`、`sysinit`、`basic` |
 | 屏幕服务 | 标记 `screen`，运行 `onekvm-boot-splash finish` 后画出第一帧 |
 
-initramfs 先看 `rauc.slot=`，再看原厂 U-Boot 的 `android_slotsufix=`，都没有时启动 A 槽。
+内核设备树默认传入 `rauc.slot=A`，因此使用其他引导程序时启动 A 槽。没有 `rauc.slot=` 时，
+initramfs 看原厂 U-Boot 的 `android_slotsufix=`，再没有就启动 A 槽。
 根分区挂载失败时在串口打印原因，10 秒后重启。
 
 ## 启动画面

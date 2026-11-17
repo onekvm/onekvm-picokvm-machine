@@ -18,14 +18,15 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 
 | Step | Panel |
 | --- | --- |
-| OneKVM U-Boot (`u-boot-rv1106`) | Draws the boot screen with an empty bar, fills 2% once the slot's boot image is read and 4% before Linux starts. Marks the panel node `onekvm,boot-logo` and appends `rauc.slot=A` or `B` |
+| OneKVM U-Boot (`u-boot-rv1106`) | Draws the boot screen with an empty bar, fills 2% once the slot's boot image is read and 4% before Linux starts. Marks the panel node `onekvm,boot-logo` and sets `rauc.slot` to the slot it loaded |
 | Linux `fb_st7789v` | Keeps the U-Boot screen: no panel reset, no empty first frame |
 | Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; mounts `system_a` (`mmcblk1p9`) or `system_b` (`mmcblk1p10`) as ext4, marks `storage` and runs `switch_root` |
 | `onekvm-boot-progress-*.service` | Mark `early`, `sysinit` and `basic` |
 | Screen service | Marks `screen`, runs `onekvm-boot-splash finish` and draws its first frame |
 
-The initramfs takes the slot from `rauc.slot=`, then from the vendor U-Boot's
-`android_slotsufix=`, and boots slot A without either. When the root cannot
+The kernel device tree passes `rauc.slot=A`; with another bootloader the
+system therefore starts slot A. Without `rauc.slot=` the initramfs uses the
+vendor U-Boot's `android_slotsufix=`, then slot A. When the root cannot
 be mounted it prints the reason on the serial console and restarts after 10 s.
 
 ## Boot screen

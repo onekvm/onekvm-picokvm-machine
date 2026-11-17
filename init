@@ -26,8 +26,9 @@ wait_for() {
     done
 }
 
-# OneKVM U-Boot appends rauc.slot=A or B. The vendor U-Boot only passes its
-# A/B suffix; without either, boot slot A.
+# The kernel DT passes rauc.slot=A and OneKVM U-Boot sets it to the slot it
+# loaded; the OneKVM services read the same value. Without it, use the vendor
+# U-Boot's A/B suffix, then slot A.
 boot_slot() {
     slot= suffix=
     for argument in $1; do

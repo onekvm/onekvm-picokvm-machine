@@ -188,7 +188,7 @@ static void check_animation(size_t stride)
     size_t size = stride * HEIGHT, band, first = boot_bar_band(stride, &band);
     uint8_t *pixels = malloc(size), *before = malloc(size);
     char path[] = "/tmp/onekvm-splash-fb-XXXXXX";
-    int fd = mkstemp(path), basic = stage_index("basic");
+    int fd = mkstemp(path), basic = stage_index("basic"), screen = stage_index("screen");
     assert(pixels && before && fd >= 0);
     unlink(path);
 
@@ -209,7 +209,7 @@ static void check_animation(size_t stride)
      * screen service name the rest in this order. */
     assert(!strcmp(boot_stages[0].name, "initramfs") && boot_stages[0].percent > 4);
     assert(stage_index("storage") == 1 && stage_index("early") == 2 &&
-           stage_index("sysinit") == 3 && basic == 4 && stage_index("screen") == 5);
+           stage_index("sysinit") == 3 && basic == 4 && screen == 5);
 
     /* Painted columns match a fully rendered bar of the same width. */
     render(frame, 15);
@@ -225,26 +225,26 @@ static void check_animation(size_t stride)
 
     /* The animator moves the bar forward, never past the next checkpoint,
      * and writes only the bar rows. */
-    render(frame, boot_stages[basic].percent);
+    render(frame, boot_stages[screen].percent);
     memset(pixels, 0xa5, size);
     frame_to_panel(pixels, stride, frame);
     write_file(fd, pixels, size);
     memcpy(before, pixels, size);
     stop_animation = 0;
-    assert(animate_fd(fd, stride, 700) == 0);
+    assert(animate_fd(fd, stride, 1500) == 0);
     read_file(fd, pixels, size);
     panel_to_frame(frame, pixels, stride);
     {
         unsigned fill = boot_bar_row_fill(frame + (BOOT_BAR_Y + 1) * WIDTH);
-        assert(fill > percent_width(boot_stages[basic].percent) &&
-               fill < percent_width(boot_stages[basic + 1].percent));
+        assert(fill > percent_width(boot_stages[screen].percent) &&
+               fill < percent_width(boot_stages[screen + 1].percent));
         assert(!memcmp(pixels, before, first));
         assert(!memcmp(pixels + first + band, before + first + band, size - first - band));
     }
 
     /* A checkpoint never shortens a longer bar. */
-    assert(update_boot_bar(pixels, stride, frame, boot_stages[basic].percent) == 0);
-    assert(update_boot_bar(pixels, stride, frame, boot_stages[basic + 1].percent) == 1);
+    assert(update_boot_bar(pixels, stride, frame, boot_stages[screen].percent) == 0);
+    assert(update_boot_bar(pixels, stride, frame, boot_stages[screen + 1].percent) == 1);
 
     /* Without a boot bar the animator stops at once and writes nothing. */
     memset(pixels, 0, size);
