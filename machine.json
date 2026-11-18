@@ -3,13 +3,14 @@
   "vendor": "Luckfox",
   "name": "PicoKVM",
   "capabilities": {
-    "audio": false,
+    "audio": true,
     "h264_high": true
   },
   "defaults": {
     "network.hostname": "onekvm-picokvm",
     "video.fps": "60",
-    "audio.device": "hw:UAC1Gadget,0"
+    "audio.device": "hw:UAC1Gadget,0",
+    "audio.source": "hdmi"
   },
   "screen_display": {
     "icon_columns": 3,
@@ -21,7 +22,8 @@
   },
   "fixed": {
     "video.source_device": "/dev/video0",
-    "audio.enabled": "false"
+    "audio.enabled": "false",
+    "audio.microphone": "false"
   },
   "processor": "ARM Cortex-A7",
   "soc_name": "RV1106"
