@@ -12,7 +12,7 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 | `onekvm-picokvm-init` | `init` | Initramfs `/init`: continues the U-Boot boot screen and keeps its bar moving, mounts the root of the slot U-Boot loaded and starts systemd |
 | `onekvm-boot-splash` | `boot-splash/` | Boot screen, boot bar and its animator on the panel, for the initramfs, the root system and the screen service |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | Units that advance the boot bar while the root system starts |
-| `onekvm-machine-picokvm` | `machine`, `machine.json`, `onekvm-picokvm-storage.service`, `picokvm-prepare-storage` | Machine identity; formats and mounts userdata at `/mnt/storage` when the initramfs could not |
+| `onekvm-machine-picokvm` | `machine`, `machine.json`, `picokvm-prepare-storage` | Machine identity; the initramfs runs `picokvm-prepare-storage` to format userdata that has no file system |
 
 ## Boot
 
@@ -20,7 +20,7 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 | --- | --- |
 | OneKVM U-Boot (`u-boot-rv1106`) | Draws the boot screen with an empty bar, fills 2% once the slot's boot image is read and 4% before Linux starts. Marks the panel node `onekvm,boot-logo` and sets `rauc.slot` to the slot it loaded |
 | Linux `fb_st7789v` | Keeps the U-Boot screen: no panel reset, no empty first frame |
-| Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; mounts `system_a` (`mmcblk1p9`) or `system_b` (`mmcblk1p10`) as ext4 and userdata (`mmcblk1p11`) at `/mnt/storage`, marks `storage` and runs `switch_root` |
+| Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; mounts `system_a` (`mmcblk1p9`) or `system_b` (`mmcblk1p10`) read-only as SquashFS below an overlay whose upper is on userdata (`mmcblk1p11`), marks `storage` and runs `switch_root` |
 | `onekvm-boot-progress-*.service` | Mark `early`, `sysinit` and `basic` |
 | Screen service | Marks `screen`, runs `onekvm-boot-splash finish` and draws its first frame |
 
@@ -28,6 +28,22 @@ The kernel device tree passes `rauc.slot=A`; with another bootloader the
 system therefore starts slot A. Without `rauc.slot=` the initramfs uses the
 vendor U-Boot's `android_slotsufix=`, then slot A. When the root cannot
 be mounted it prints the reason on the serial console and restarts after 10 s.
+
+## Storage
+
+| Path | Location |
+| --- | --- |
+| `/` | Overlay: the slot's read-only SquashFS below `upper/` and `work/` on userdata, shared by slots A and B |
+| `/data` | Inside the userdata upper |
+| `/mnt/storage` | `storage/` on userdata |
+| `/media/userdata`, `/mnt/.rofs` | The whole userdata partition and the slot root |
+
+The SD image covers only boot_a, boot_b and system_a, so writing it keeps
+userdata and with it settings, `/data` and installed extensions. On the first
+boot, files left at the top of userdata by earlier OneKVM images or the vendor
+system move into `storage/` and stay visible in `/mnt/storage`. A userdata
+partition without a file system is formatted as ext4; one with an unknown
+file system is left alone, and changes then last only until the next restart.
 
 ## Boot screen
 

@@ -1,6 +1,6 @@
 #!/bin/sh
-# PicoKVM initramfs: keep the boot screen moving, mount the slot root from the
-# SD card and hand over to systemd.
+# PicoKVM initramfs: keep the boot screen moving, mount the read-only slot root
+# below an overlay on userdata and hand over to systemd.
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 mkdir -p /dev /proc /sys /run
 mount -t devtmpfs devtmpfs /dev
@@ -8,7 +8,7 @@ exec </dev/console >/dev/console 2>&1
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t tmpfs -o mode=0755,nodev,nosuid tmpfs /run
-mkdir -p /newroot
+mkdir -p /newroot /rofs /userdata
 
 fail() {
     echo "OneKVM PicoKVM: $*; restarting in 10 s"
@@ -42,6 +42,41 @@ boot_slot() {
     echo "${slot:-${suffix:-A}}"
 }
 
+# The SD image ends after system_a, so userdata keeps whatever the card held.
+# Format it only when blkid finds no signature at all; the tools come from the
+# slot root.
+prepare_userdata() {
+    mount --bind /dev /rofs/dev || return 1
+    mount -t proc proc /rofs/proc || { umount /rofs/dev; return 1; }
+    rc=0
+    chroot /rofs /usr/libexec/onekvm/picokvm-prepare-storage /dev/mmcblk1p11 || rc=$?
+    umount /rofs/proc
+    umount /rofs/dev
+    return "$rc"
+}
+
+mount_userdata() {
+    mount -t ext4 -o noatime /dev/mmcblk1p11 /userdata 2>/dev/null && return
+    prepare_userdata && mount -t ext4 -o noatime /dev/mmcblk1p11 /userdata
+}
+
+# Earlier OneKVM images and the vendor system keep their files at the top of
+# userdata, which they mounted as /mnt/storage. Move them into storage/ once,
+# so /mnt/storage still shows them. An interrupted move resumes next boot.
+migrate_userdata() {
+    [ ! -e "$1/.onekvm-storage-migrated" ] || return 0
+    mkdir -p "$1/storage" || return 1
+    for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        case ${entry#"$1"/} in
+            lost+found|upper|work|storage) continue ;;
+        esac
+        mv "$entry" "$1/storage/" || return 1
+    done
+    sync
+    : >"$1/.onekvm-storage-migrated"
+}
+
 # U-Boot left its boot screen on the panel; the bar continues from there. The
 # animator keeps it moving, survives switch_root and stops when the screen
 # service runs `finish`. Display errors never stop boot.
@@ -55,15 +90,31 @@ slot=$(boot_slot "$(cat /proc/cmdline)")
 root=/dev/mmcblk1p9
 [ "$slot" = B ] && root=/dev/mmcblk1p10
 wait_for "$root" 100 || fail "slot $slot root $root not found"
-mount -t ext4 -o rw "$root" /newroot || fail "slot $slot root mount failed"
+mount -t squashfs -o ro "$root" /rofs || fail "slot $slot root mount failed"
+# userdata (mmcblk1p11) holds the writable layer, /data and /mnt/storage.
+if ! mount_userdata; then
+    # Settings are not kept, but the device stays reachable and userdata is
+    # left untouched for repair.
+    echo 'OneKVM PicoKVM: userdata unavailable; changes last until reboot'
+    mount -t tmpfs -o mode=0755 tmpfs /userdata || fail 'cannot mount temporary userdata'
+    mkdir -p /run/onekvm && : >/run/onekvm/userdata-unavailable
+fi
+migrate_userdata /userdata || echo 'OneKVM PicoKVM: cannot move old userdata files into storage'
+mkdir -p /userdata/upper /userdata/work /userdata/storage || fail 'cannot prepare userdata'
+# As on NanoKVM Pro and Go, retire image-owned upper files and record this
+# image and kernel in the upper, so persistence skips its per-file refresh.
+/usr/lib/onekvm/initramfs-kernel-overlay /rofs /userdata /userdata/upper "$slot" ||
+    echo 'OneKVM PicoKVM: image overlay refresh failed; persistence compares files instead'
+# A/B share upper/work; /data lives in the upper.
+mount -t overlay overlay -o lowerdir=/rofs,upperdir=/userdata/upper,workdir=/userdata/work /newroot ||
+    fail 'root overlay mount failed'
 # Resolve absolute /sbin/init symlinks inside the real root, not the initramfs.
 chroot /newroot /bin/sh -c 'test -x /sbin/init' || fail 'root has no init'
-# userdata (mmcblk1p11) holds /mnt/storage. Mounting it here means systemd
-# does not wait for udev to announce the partition. When this fails, for
-# example on a card with no file system there yet,
-# onekvm-picokvm-storage.service prepares and mounts it.
-mount -t ext4 -o noatime /dev/mmcblk1p11 /newroot/mnt/storage ||
-    echo 'OneKVM PicoKVM: userdata not mounted here; the system prepares it'
+# The slot root stays hidden at /mnt/.rofs, as on the other models.
+mkdir -p /newroot/mnt/.rofs /newroot/media/userdata /newroot/mnt/storage
+mount --bind /userdata/storage /newroot/mnt/storage &&
+    mount --move /userdata /newroot/media/userdata &&
+    mount --move /rofs /newroot/mnt/.rofs || fail 'cannot move slot mounts'
 # Before /dev moves; the root system's units mark the next checkpoints.
 [ -z "$splash" ] || onekvm-boot-splash progress storage || :
 for dir in dev proc sys run; do

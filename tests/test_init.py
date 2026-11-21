@@ -83,30 +83,89 @@ class BootBar(unittest.TestCase):
     def test_storage_is_marked_after_the_root_mount_and_before_dev_moves(self):
         lines = init_lines()
         storage = next(i for i, line in enumerate(lines) if "progress storage" in line)
-        self.assertLess(next(i for i, line in enumerate(lines) if line.startswith("mount -t ext4")), storage)
+        self.assertLess(next(i for i, line in enumerate(lines) if line.startswith("mount -t overlay")), storage)
         self.assertLess(storage, next(i for i, line in enumerate(lines) if 'mount --move "/$dir"' in line))
         self.assertLess(storage, next(i for i, line in enumerate(lines) if "exec switch_root" in line))
 
 
 
 class Storage(unittest.TestCase):
-    def test_userdata_is_mounted_after_the_root_and_before_switch_root(self):
+    def index(self, text):
         lines = init_lines()
-        root = lines.index('mount -t ext4 -o rw "$root" /newroot || fail "slot $slot root mount failed"')
-        storage = lines.index("mount -t ext4 -o noatime /dev/mmcblk1p11 /newroot/mnt/storage ||")
-        self.assertLess(root, storage)
-        self.assertLess(storage, next(i for i, line in enumerate(lines) if 'mount --move "/$dir"' in line))
-        # A missing or unformatted userdata never stops the boot.
-        self.assertNotIn("fail", lines[storage + 1])
+        return next(i for i, line in enumerate(lines) if line.startswith(text))
 
-    def test_the_root_system_only_prepares_userdata_the_initramfs_left(self):
-        lines = (ROOT / "onekvm-picokvm-storage.service").read_text().splitlines()
-        self.assertIn("ConditionPathIsMountPoint=!/mnt/storage", lines)
-        self.assertIn("Before=local-fs.target", lines)
-        self.assertIn("WantedBy=local-fs.target", lines)
-        # Waiting for udev's device unit is what the initramfs mount avoids.
-        self.assertFalse([line for line in lines if ".device" in line])
-        self.assertFalse((ROOT / "mnt-storage.mount").exists())
+    def test_overlay_on_userdata_is_ready_before_switch_root(self):
+        order = [
+            'mount -t squashfs -o ro "$root" /rofs',
+            "if ! mount_userdata; then",
+            "migrate_userdata /userdata",
+            "mkdir -p /userdata/upper /userdata/work /userdata/storage",
+            "/usr/lib/onekvm/initramfs-kernel-overlay /rofs /userdata /userdata/upper",
+            "mount -t overlay overlay -o lowerdir=/rofs,upperdir=/userdata/upper,workdir=/userdata/work /newroot",
+            "mount --bind /userdata/storage /newroot/mnt/storage",
+            'for dir in dev proc sys run; do',
+            "exec switch_root",
+        ]
+        positions = [self.index(text) for text in order]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_userdata_problems_never_stop_the_boot(self):
+        lines = init_lines()
+        fallback = lines.index("if ! mount_userdata; then")
+        self.assertIn("mount -t tmpfs -o mode=0755 tmpfs /userdata || fail 'cannot mount temporary userdata'",
+                      [line.strip() for line in lines[fallback:fallback + 6]])
+        for text in ("migrate_userdata /userdata", "/usr/lib/onekvm/initramfs-kernel-overlay"):
+            statement = lines[self.index(text)]
+            if statement.endswith("||"):
+                statement += lines[self.index(text) + 1]
+            self.assertIn("|| echo", statement.replace("||    ", "|| "))
+            self.assertNotRegex(statement, r"\bfail\b")
+
+    def test_userdata_is_formatted_only_through_the_signature_check(self):
+        self.assertIn("chroot /rofs /usr/libexec/onekvm/picokvm-prepare-storage /dev/mmcblk1p11",
+                      function("prepare_userdata"))
+        self.assertNotIn("mkfs", (ROOT / "init").read_text())
+
+    def migrate(self, top):
+        script = function("migrate_userdata") + '\nmigrate_userdata "$1"\n'
+        return subprocess.run(["/bin/sh", "-c", script, "sh", str(top)])
+
+    def test_old_top_level_files_move_into_storage_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            top = Path(temp)
+            for name in ("lost+found", "onekvm/config", "upper", "work"):
+                (top / name).mkdir(parents=True)
+            (top / "ethaddr.txt").write_text("mac\n")
+            (top / ".flash-result").write_text("ok\n")
+            (top / "onekvm/config/web.json").write_text("{}\n")
+            self.assertEqual(self.migrate(top).returncode, 0)
+            self.assertEqual(sorted(path.name for path in top.iterdir()),
+                             [".onekvm-storage-migrated", "lost+found", "storage", "upper", "work"])
+            self.assertEqual(sorted(path.name for path in (top / "storage").iterdir()),
+                             [".flash-result", "ethaddr.txt", "onekvm"])
+            self.assertTrue((top / "storage/onekvm/config/web.json").is_file())
+            # Later top-level entries, such as isolated module overlays, stay.
+            (top / "onekvm-kernel-module-overlays").mkdir()
+            self.assertEqual(self.migrate(top).returncode, 0)
+            self.assertTrue((top / "onekvm-kernel-module-overlays").is_dir())
+
+    def test_new_userdata_gets_an_empty_storage(self):
+        with tempfile.TemporaryDirectory() as temp:
+            top = Path(temp)
+            (top / "lost+found").mkdir()
+            self.assertEqual(self.migrate(top).returncode, 0)
+            self.assertEqual(list((top / "storage").iterdir()), [])
+            self.assertTrue((top / ".onekvm-storage-migrated").exists())
+
+    def test_an_interrupted_move_resumes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            top = Path(temp)
+            (top / "storage/onekvm").mkdir(parents=True)
+            (top / "openssh").mkdir()
+            self.assertEqual(self.migrate(top).returncode, 0)
+            self.assertEqual(sorted(path.name for path in (top / "storage").iterdir()),
+                             ["onekvm", "openssh"])
+
 
 class Checkpoints(unittest.TestCase):
     def test_checkpoints_follow_the_boot(self):

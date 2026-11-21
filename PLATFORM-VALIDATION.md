@@ -78,7 +78,7 @@ After installing matching optional modules, run:
 ```sh
 systemctl is-active onekvm.service
 systemctl --failed
-findmnt / /mnt/storage
+findmnt / /mnt/.rofs /media/userdata /mnt/storage /data
 ls /sys/class/udc
 ls /sys/kernel/config/usb_gadget/*/functions
 ls /dev/fb0 /dev/input/event* /dev/video* /dev/onekvm-crypto-offload
@@ -89,7 +89,8 @@ cat /proc/swaps
 nft add table inet onekvm_r7_probe && nft delete table inet onekvm_r7_probe
 ```
 
-Expect active Core, no new failed units, correct ext4 slot/userdata mounts,
+Expect active Core, no new failed units, an overlay root on the SquashFS slot with
+its upper on ext4 userdata, `/data` inside that upper,
 a UDC and configured gadget functions, panel/touch/video/crypto nodes,
 successful module loads and active zram swap. The nft command must exit zero
 without output and leave existing rules untouched. Test the actual firewall

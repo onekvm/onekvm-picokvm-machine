@@ -1,7 +1,8 @@
 #!/bin/sh
 # The SD image ends after system_a, so userdata (the rest of the card) is
 # left as it was. Create a file system there only when blkid finds no
-# signature at all; anything it recognizes is left alone.
+# signature at all; anything it recognizes is left alone. The initramfs runs
+# this from the slot root before it mounts userdata.
 set -eu
 dev=$1
 rc=0
