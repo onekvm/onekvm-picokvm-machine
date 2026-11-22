@@ -35,8 +35,9 @@ if [ "$(cat /sys/class/block/mmcblk1p4/start)" != "$start" ]; then
     echo "$part does not start at sector $start" >&2
     exit 1
 fi
+# -D: the MBR entry of p4 alone is no signature.
 rc=0
-blkid -p "$part" >/dev/null 2>&1 || rc=$?
+blkid -p -D "$part" >/dev/null 2>&1 || rc=$?
 case "$rc" in
 0) exit 0 ;;
 2) ;;

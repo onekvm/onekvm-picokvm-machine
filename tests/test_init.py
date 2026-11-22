@@ -172,12 +172,12 @@ class PrepareStorage(unittest.TestCase):
             "sfdisk --no-reread --no-tell-kernel --wipe never --wipe-partitions never -q -N 4 "
             "/mmcblk1 <start=1343488, type=83>",
             "partx --add --nr 4 /mmcblk1",
-            "blkid -p /mmcblk1p4",
+            "blkid -p -D /mmcblk1p4",
             "mkfs.ext4 -q -F -L userdata -m 0 -E lazy_itable_init=1,lazy_journal_init=1 /mmcblk1p4",
         ])
 
     def test_existing_userdata_is_kept(self):
-        self.assertEqual(self.run_tool(p4_start=1343488, blkid_rc=0), (0, ["blkid -p /mmcblk1p4"]))
+        self.assertEqual(self.run_tool(p4_start=1343488, blkid_rc=0), (0, ["blkid -p -D /mmcblk1p4"]))
 
     def test_a_blank_userdata_partition_is_formatted(self):
         rc, calls = self.run_tool(p4_start=1343488)
@@ -187,7 +187,7 @@ class PrepareStorage(unittest.TestCase):
     def test_other_partitions_and_small_cards_are_left_alone(self):
         self.assertEqual(self.run_tool(p4_start=2758208), (1, []))
         self.assertEqual(self.run_tool(card_sectors=1343488 + 524287), (1, []))
-        self.assertEqual(self.run_tool(p4_start=1343488, blkid_rc=4), (1, ["blkid -p /mmcblk1p4"]))
+        self.assertEqual(self.run_tool(p4_start=1343488, blkid_rc=4), (1, ["blkid -p -D /mmcblk1p4"]))
 
 
 class Checkpoints(unittest.TestCase):
