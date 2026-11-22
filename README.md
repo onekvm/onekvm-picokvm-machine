@@ -12,22 +12,41 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 | `onekvm-picokvm-init` | `init` | Initramfs `/init`: continues the U-Boot boot screen and keeps its bar moving, mounts the root of the slot U-Boot loaded and starts systemd |
 | `onekvm-boot-splash` | `boot-splash/` | Boot screen, boot bar and its animator on the panel, for the initramfs, the root system and the screen service |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | Units that advance the boot bar while the root system starts |
-| `onekvm-machine-picokvm` | `machine`, `machine.json`, `picokvm-prepare-storage` | Machine identity; the initramfs runs `picokvm-prepare-storage` to format userdata that has no file system |
+| `onekvm-machine-picokvm` | `machine`, `machine.json`, `picokvm-prepare-storage` | Machine identity; the initramfs runs `picokvm-prepare-storage` to create userdata on a new card and format it |
+
+`build-sd.py` composes the SD image for the `onekvm-picokvm-sd` recipe.
 
 ## Boot
 
 | Step | Panel |
 | --- | --- |
-| OneKVM U-Boot (`u-boot-rv1106`) | Draws the boot screen with an empty bar, fills 2% once the slot's boot image is read and 4% before Linux starts. Marks the panel node `onekvm,boot-logo` and sets `rauc.slot` to the slot it loaded |
+| OneKVM U-Boot (`onekvm-picokvm-uboot`) | Draws the boot screen with an empty bar, fills 2% once the slot's boot image is read and 4% before Linux starts. Marks the panel node `onekvm,boot-logo` and sets `rauc.slot` to the slot it loaded |
 | Linux `fb_st7789v` | Keeps the U-Boot screen: no panel reset, no empty first frame |
-| Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; mounts `system_a` (`mmcblk1p9`) or `system_b` (`mmcblk1p10`) read-only as SquashFS below an overlay whose upper is on userdata (`mmcblk1p11`), marks `storage` and runs `switch_root` |
+| Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; mounts root A (`mmcblk1p2`) or root B (`mmcblk1p3`) read-only as SquashFS below an overlay whose upper is on userdata (`mmcblk1p4`), marks `storage` and runs `switch_root` |
 | `onekvm-boot-progress-*.service` | Mark `early`, `sysinit` and `basic` |
 | Screen service | Marks `screen`, runs `onekvm-boot-splash finish` and draws its first frame |
 
-The kernel device tree passes `rauc.slot=A`; with another bootloader the
-system therefore starts slot A. Without `rauc.slot=` the initramfs uses the
-vendor U-Boot's `android_slotsufix=`, then slot A. When the root cannot
-be mounted it prints the reason on the serial console and restarts after 10 s.
+Without `rauc.slot=` the initramfs starts slot A. When the card does not
+have the layout below or the root cannot be mounted, it prints the reason on
+the serial console and restarts after 10 s.
+
+## SD card
+
+`build-sd.py` writes the boot loader, both slots and an MBR; in 512-byte
+sectors:
+
+| Sector | Content |
+| --- | --- |
+| 0 | MBR |
+| 64 | `idbloader.img`: the RV1106 DDR blob and the SPL |
+| 16384 | `u-boot.img` |
+| 32768 | p1, FAT32, 128 MiB: `boot-a.itb`, `boot-b.itb` and `boot-slot` |
+| 294912 | p2, root A, 256 MiB SquashFS |
+| 819200 | p3, root B, 256 MiB SquashFS, the same root |
+| 1343488 | p4, userdata up to the end of the card |
+
+The image ends where userdata starts. On the first boot of a new card the
+initramfs adds p4 to the partition table and formats it as ext4.
 
 ## Storage
 
@@ -38,12 +57,10 @@ be mounted it prints the reason on the serial console and restarts after 10 s.
 | `/mnt/storage` | `storage/` on userdata |
 | `/media/userdata`, `/mnt/.rofs` | The whole userdata partition and the slot root |
 
-The SD image covers only boot_a, boot_b and system_a, so writing it keeps
-userdata and with it settings, `/data` and installed extensions. On the first
-boot, files left at the top of userdata by earlier OneKVM images or the vendor
-system move into `storage/` and stay visible in `/mnt/storage`. A userdata
-partition without a file system is formatted as ext4; one with an unknown
-file system is left alone, and changes then last only until the next restart.
+Writing the SD image again keeps userdata and with it settings, `/data` and
+installed extensions. A userdata partition without a file system is formatted
+as ext4; one with an unknown file system is left alone, and changes then last
+only until the next restart.
 
 ## Boot screen
 
@@ -57,8 +74,8 @@ when a step takes longer than usual.
 `boot-splash/generate-assets.py` (Pillow, DejaVu Sans) regenerates the
 checked-in `assets.h` from `logo.png`. With `--uboot-header PATH` it also
 writes the full boot screen for U-Boot as
-`u-boot-rv1106/board/rockchip/evb_rv1106/picokvm_logo.h`. OE and the device
-need neither Pillow nor fonts.
+`onekvm-u-boot/board/luckfox/picokvm/logo.h`. OE and the device need neither
+Pillow nor fonts.
 
 `--output FILE.ppm` renders the boot screen on the development host.
 
@@ -72,7 +89,8 @@ checks.
 make test
 ```
 
-Checks the framebuffer format, layout, bar updates and animator, the
-initramfs slot choice and the order of the boot checkpoints.
+Checks the framebuffer format, layout, bar updates and animator, the SD
+layout, the initramfs slot choice and layout check, userdata creation and the
+order of the boot checkpoints.
 Set `ONEKVM_PICOKVM_KERNEL` to a kernel checkout to also run offline OTP and
 stable-MAC helper tests with mocked hardware and hashing.

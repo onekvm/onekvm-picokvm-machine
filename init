@@ -26,55 +26,53 @@ wait_for() {
     done
 }
 
-# The kernel DT passes rauc.slot=A and OneKVM U-Boot sets it to the slot it
-# loaded; the OneKVM services read the same value. Without it, use the vendor
-# U-Boot's A/B suffix, then slot A.
+# OneKVM U-Boot passes the slot it loaded as rauc.slot; the OneKVM services
+# read the same value.
 boot_slot() {
-    slot= suffix=
+    slot=A
     for argument in $1; do
         case "$argument" in
             rauc.slot=A) slot=A ;;
             rauc.slot=B) slot=B ;;
-            android_slotsufix=_a) suffix=A ;;
-            android_slotsufix=_b) suffix=B ;;
         esac
     done
-    echo "${slot:-${suffix:-A}}"
+    echo "$slot"
 }
 
-# The SD image ends after system_a, so userdata keeps whatever the card held.
-# Format it only when blkid finds no signature at all; the tools come from the
-# slot root.
+# The initramfs BusyBox od has no -A/-t/-j/-N; hexdump has -s/-n/-e.
+bytes_hex() {
+    hexdump -v -s "$2" -n "$3" -e '1/1 "%02x"' "$1" 2>/dev/null
+}
+
+part_is() {
+    [ "$(cat "/sys/class/block/mmcblk1p$1/start" 2>/dev/null)" = "$2" ] &&
+        [ "$(cat "/sys/class/block/mmcblk1p$1/size" 2>/dev/null)" = "$3" ]
+}
+
+# Only the A/B layout written by build-sd.py: disk ID and exact slot geometry.
+ab_layout() {
+    [ "$(bytes_hex /dev/mmcblk1 440 4)" = 4b504b4f ] &&
+        part_is 1 32768 262144 && part_is 2 294912 524288 && part_is 3 819200 524288 &&
+        { [ ! -e /sys/class/block/mmcblk1p4 ] ||
+            [ "$(cat /sys/class/block/mmcblk1p4/start)" = 1343488 ]; }
+}
+
+# The tools come from the slot root: it creates userdata (p4) up to the card
+# end when the card has none and formats it only when blkid finds no
+# signature at all.
 prepare_userdata() {
     mount --bind /dev /rofs/dev || return 1
     mount -t proc proc /rofs/proc || { umount /rofs/dev; return 1; }
+    mount -t sysfs sysfs /rofs/sys || { umount /rofs/proc /rofs/dev; return 1; }
     rc=0
-    chroot /rofs /usr/libexec/onekvm/picokvm-prepare-storage /dev/mmcblk1p11 || rc=$?
-    umount /rofs/proc
-    umount /rofs/dev
+    chroot /rofs /usr/libexec/onekvm/picokvm-prepare-storage || rc=$?
+    umount /rofs/sys /rofs/proc /rofs/dev
     return "$rc"
 }
 
 mount_userdata() {
-    mount -t ext4 -o noatime /dev/mmcblk1p11 /userdata 2>/dev/null && return
-    prepare_userdata && mount -t ext4 -o noatime /dev/mmcblk1p11 /userdata
-}
-
-# Earlier OneKVM images and the vendor system keep their files at the top of
-# userdata, which they mounted as /mnt/storage. Move them into storage/ once,
-# so /mnt/storage still shows them. An interrupted move resumes next boot.
-migrate_userdata() {
-    [ ! -e "$1/.onekvm-storage-migrated" ] || return 0
-    mkdir -p "$1/storage" || return 1
-    for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-        [ -e "$entry" ] || [ -L "$entry" ] || continue
-        case ${entry#"$1"/} in
-            lost+found|upper|work|storage) continue ;;
-        esac
-        mv "$entry" "$1/storage/" || return 1
-    done
-    sync
-    : >"$1/.onekvm-storage-migrated"
+    mount -t ext4 -o noatime /dev/mmcblk1p4 /userdata 2>/dev/null && return
+    prepare_userdata && mount -t ext4 -o noatime /dev/mmcblk1p4 /userdata
 }
 
 # U-Boot left its boot screen on the panel; the bar continues from there. The
@@ -87,11 +85,12 @@ if wait_for /dev/fb0 20 && onekvm-boot-splash --progress initramfs boot; then
 fi
 
 slot=$(boot_slot "$(cat /proc/cmdline)")
-root=/dev/mmcblk1p9
-[ "$slot" = B ] && root=/dev/mmcblk1p10
+root=/dev/mmcblk1p2
+[ "$slot" = B ] && root=/dev/mmcblk1p3
 wait_for "$root" 100 || fail "slot $slot root $root not found"
+ab_layout || fail 'SD card is not the OneKVM PicoKVM A/B layout'
 mount -t squashfs -o ro "$root" /rofs || fail "slot $slot root mount failed"
-# userdata (mmcblk1p11) holds the writable layer, /data and /mnt/storage.
+# userdata (mmcblk1p4) holds the writable layer, /data and /mnt/storage.
 if ! mount_userdata; then
     # Settings are not kept, but the device stays reachable and userdata is
     # left untouched for repair.
@@ -99,7 +98,6 @@ if ! mount_userdata; then
     mount -t tmpfs -o mode=0755 tmpfs /userdata || fail 'cannot mount temporary userdata'
     mkdir -p /run/onekvm && : >/run/onekvm/userdata-unavailable
 fi
-migrate_userdata /userdata || echo 'OneKVM PicoKVM: cannot move old userdata files into storage'
 mkdir -p /userdata/upper /userdata/work /userdata/storage || fail 'cannot prepare userdata'
 # As on NanoKVM Pro and Go, retire image-owned upper files and record this
 # image and kernel in the upper, so persistence skips its per-file refresh.

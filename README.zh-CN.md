@@ -12,21 +12,38 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | `onekvm-picokvm-init` | `init` | initramfs `/init`：接着 U-Boot 的启动画面推进进度条，挂载 U-Boot 所选槽位的根分区并启动 systemd |
 | `onekvm-boot-splash` | `boot-splash/` | 屏幕上的启动画面、进度条及其动画，供 initramfs、根系统和屏幕服务使用 |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | 根系统启动过程中推进进度条的单元 |
-| `onekvm-machine-picokvm` | `machine`、`machine.json`、`picokvm-prepare-storage` | 机型标识；userdata 没有文件系统时，initramfs 用 `picokvm-prepare-storage` 将其格式化 |
+| `onekvm-machine-picokvm` | `machine`、`machine.json`、`picokvm-prepare-storage` | 机型标识；新卡上 initramfs 用 `picokvm-prepare-storage` 创建并格式化 userdata |
+
+`build-sd.py` 为 `onekvm-picokvm-sd` 配方生成 SD 镜像。
 
 ## 启动
 
 | 阶段 | 屏幕 |
 | --- | --- |
-| OneKVM U-Boot（`u-boot-rv1106`） | 画出带空进度条的启动画面，读完槽位启动镜像填到 2%，启动 Linux 前填到 4%；给屏幕节点加 `onekvm,boot-logo`，并把 `rauc.slot` 设为所加载的槽位 |
+| OneKVM U-Boot（`onekvm-picokvm-uboot`） | 画出带空进度条的启动画面，读完槽位启动镜像填到 2%，启动 Linux 前填到 4%；给屏幕节点加 `onekvm,boot-logo`，并把 `rauc.slot` 设为所加载的槽位 |
 | Linux `fb_st7789v` | 保留 U-Boot 的画面：不复位屏幕，不发送空白首帧 |
-| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；以 SquashFS 只读挂载 `system_a`（`mmcblk1p9`）或 `system_b`（`mmcblk1p10`），上面叠加 upper 在 userdata（`mmcblk1p11`）上的 overlay，标记 `storage` 后 `switch_root` |
+| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；以 SquashFS 只读挂载 A 槽根（`mmcblk1p2`）或 B 槽根（`mmcblk1p3`），上面叠加 upper 在 userdata（`mmcblk1p4`）上的 overlay，标记 `storage` 后 `switch_root` |
 | `onekvm-boot-progress-*.service` | 依次标记 `early`、`sysinit`、`basic` |
 | 屏幕服务 | 标记 `screen`，运行 `onekvm-boot-splash finish` 后画出第一帧 |
 
-内核设备树默认传入 `rauc.slot=A`，因此使用其他引导程序时启动 A 槽。没有 `rauc.slot=` 时，
-initramfs 看原厂 U-Boot 的 `android_slotsufix=`，再没有就启动 A 槽。
-根分区挂载失败时在串口打印原因，10 秒后重启。
+没有 `rauc.slot=` 时 initramfs 启动 A 槽。卡不是下面的布局或根分区挂载失败时，
+在串口打印原因，10 秒后重启。
+
+## SD 卡
+
+`build-sd.py` 写入引导程序、两个槽和 MBR，单位为 512 字节扇区：
+
+| 扇区 | 内容 |
+| --- | --- |
+| 0 | MBR |
+| 64 | `idbloader.img`：RV1106 DDR 初始化程序和 SPL |
+| 16384 | `u-boot.img` |
+| 32768 | p1，FAT32，128 MiB：`boot-a.itb`、`boot-b.itb` 和 `boot-slot` |
+| 294912 | p2，A 槽根，256 MiB SquashFS |
+| 819200 | p3，B 槽根，256 MiB SquashFS，与 A 槽相同 |
+| 1343488 | p4，userdata，直到卡末尾 |
+
+镜像在 userdata 起点结束。新卡首次启动时，initramfs 把 p4 加进分区表并格式化为 ext4。
 
 ## 存储
 
@@ -37,10 +54,8 @@ initramfs 看原厂 U-Boot 的 `android_slotsufix=`，再没有就启动 A 槽�
 | `/mnt/storage` | userdata 的 `storage/` |
 | `/media/userdata`、`/mnt/.rofs` | 整个 userdata 分区和槽位根 |
 
-SD 镜像只覆盖 boot_a、boot_b 和 system_a，刷写后 userdata 保留，设置、`/data`
-和已装扩展都不丢。首次启动时，旧版 OneKVM 镜像或原厂系统留在 userdata 顶层的文件
-移入 `storage/`，仍可在 `/mnt/storage` 看到。userdata 没有文件系统时格式化为 ext4；
-是无法识别的文件系统时保持不动，此时改动只保留到下次重启。
+重新刷写 SD 镜像后 userdata 保留，设置、`/data` 和已装扩展都不丢。userdata 没有文件系统时
+格式化为 ext4；是无法识别的文件系统时保持不动，此时改动只保留到下次重启。
 
 ## 启动画面
 
@@ -51,7 +66,7 @@ SD 镜像只覆盖 boot_a、boot_b 和 system_a，刷写后 userdata 保留，�
 
 `boot-splash/generate-assets.py`（Pillow、DejaVu Sans）由 `logo.png` 重新生成已提交的
 `assets.h`；加 `--uboot-header PATH` 时还会生成 U-Boot 用的完整启动画面，即
-`u-boot-rv1106/board/rockchip/evb_rv1106/picokvm_logo.h`。OE 构建和设备都不需要 Pillow 或字体。
+`onekvm-u-boot/board/luckfox/picokvm/logo.h`。OE 构建和设备都不需要 Pillow 或字体。
 
 开发机上可用 `--output FILE.ppm` 渲染启动画面。
 
@@ -61,4 +76,4 @@ SD 镜像只覆盖 boot_a、boot_b 和 system_a，刷写后 userdata 保留，�
 make test
 ```
 
-检查帧缓冲格式、版式、进度条更新和动画、initramfs 的槽位选择以及各检查点的顺序。
+检查帧缓冲格式、版式、进度条更新和动画、SD 布局、initramfs 的槽位选择与布局检查、userdata 创建以及各检查点的顺序。

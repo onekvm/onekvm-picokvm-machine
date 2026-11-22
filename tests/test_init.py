@@ -1,4 +1,4 @@
-"""The initramfs picks the slot U-Boot loaded and hands the boot bar on."""
+"""The initramfs picks the slot U-Boot loaded, prepares userdata and hands the boot bar on."""
 import os
 from pathlib import Path
 import re
@@ -35,21 +35,17 @@ class BootSlot(unittest.TestCase):
                               capture_output=True, text=True).stdout.strip()
 
     def test_rauc_slot_from_onekvm_u_boot(self):
-        self.assertEqual(self.slot("console=ttyS0 android_slotsufix=_a rauc.slot=B"), "B")
-        self.assertEqual(self.slot("rauc.slot=A root=/dev/mmcblk1p10"), "A")
+        self.assertEqual(self.slot("console=ttyS0 rauc.slot=B onekvm.build-id=x"), "B")
+        self.assertEqual(self.slot("rauc.slot=A"), "A")
 
-    def test_vendor_u_boot_suffix(self):
-        self.assertEqual(self.slot("android_slotsufix=_b root=/dev/mmcblk1p9"), "B")
-        self.assertEqual(self.slot("android_slotsufix=_a"), "A")
-
-    def test_slot_a_without_either(self):
-        self.assertEqual(self.slot("console=ttyS0 root=/dev/mmcblk1p10"), "A")
-        self.assertEqual(self.slot("rauc.slot=C android_slotsufix=_c"), "A")
+    def test_slot_a_without_one(self):
+        self.assertEqual(self.slot("console=ttyS0"), "A")
+        self.assertEqual(self.slot("rauc.slot=C"), "A")
 
     def test_slot_roots(self):
         lines = init_lines()
-        self.assertIn("root=/dev/mmcblk1p9", lines)
-        self.assertIn('[ "$slot" = B ] && root=/dev/mmcblk1p10', lines)
+        self.assertIn("root=/dev/mmcblk1p2", lines)
+        self.assertIn('[ "$slot" = B ] && root=/dev/mmcblk1p3', lines)
 
 
 class BootBar(unittest.TestCase):
@@ -96,9 +92,9 @@ class Storage(unittest.TestCase):
 
     def test_overlay_on_userdata_is_ready_before_switch_root(self):
         order = [
+            "ab_layout || fail",
             'mount -t squashfs -o ro "$root" /rofs',
             "if ! mount_userdata; then",
-            "migrate_userdata /userdata",
             "mkdir -p /userdata/upper /userdata/work /userdata/storage",
             "/usr/lib/onekvm/initramfs-kernel-overlay /rofs /userdata /userdata/upper",
             "mount -t overlay overlay -o lowerdir=/rofs,upperdir=/userdata/upper,workdir=/userdata/work /newroot",
@@ -114,57 +110,84 @@ class Storage(unittest.TestCase):
         fallback = lines.index("if ! mount_userdata; then")
         self.assertIn("mount -t tmpfs -o mode=0755 tmpfs /userdata || fail 'cannot mount temporary userdata'",
                       [line.strip() for line in lines[fallback:fallback + 6]])
-        for text in ("migrate_userdata /userdata", "/usr/lib/onekvm/initramfs-kernel-overlay"):
-            statement = lines[self.index(text)]
-            if statement.endswith("||"):
-                statement += lines[self.index(text) + 1]
-            self.assertIn("|| echo", statement.replace("||    ", "|| "))
-            self.assertNotRegex(statement, r"\bfail\b")
+        text = "/usr/lib/onekvm/initramfs-kernel-overlay"
+        statement = lines[self.index(text)]
+        if statement.endswith("||"):
+            statement += lines[self.index(text) + 1]
+        self.assertIn("|| echo", statement.replace("||    ", "|| "))
+        self.assertNotRegex(statement, r"\bfail\b")
 
-    def test_userdata_is_formatted_only_through_the_signature_check(self):
-        self.assertIn("chroot /rofs /usr/libexec/onekvm/picokvm-prepare-storage /dev/mmcblk1p11",
+    def test_userdata_is_created_and_formatted_only_by_the_storage_tool(self):
+        self.assertIn("chroot /rofs /usr/libexec/onekvm/picokvm-prepare-storage",
                       function("prepare_userdata"))
-        self.assertNotIn("mkfs", (ROOT / "init").read_text())
+        source = (ROOT / "init").read_text()
+        for tool in ("mkfs", "sfdisk", "partx"):
+            self.assertNotIn(tool, source)
 
-    def migrate(self, top):
-        script = function("migrate_userdata") + '\nmigrate_userdata "$1"\n'
-        return subprocess.run(["/bin/sh", "-c", script, "sh", str(top)])
 
-    def test_old_top_level_files_move_into_storage_once(self):
+class PrepareStorage(unittest.TestCase):
+    """picokvm-prepare-storage against a fake card, with the tools stubbed."""
+
+    def run_tool(self, card_sectors=60000000, p4_start=None, blkid_rc=2):
         with tempfile.TemporaryDirectory() as temp:
-            top = Path(temp)
-            for name in ("lost+found", "onekvm/config", "upper", "work"):
-                (top / name).mkdir(parents=True)
-            (top / "ethaddr.txt").write_text("mac\n")
-            (top / ".flash-result").write_text("ok\n")
-            (top / "onekvm/config/web.json").write_text("{}\n")
-            self.assertEqual(self.migrate(top).returncode, 0)
-            self.assertEqual(sorted(path.name for path in top.iterdir()),
-                             [".onekvm-storage-migrated", "lost+found", "storage", "upper", "work"])
-            self.assertEqual(sorted(path.name for path in (top / "storage").iterdir()),
-                             [".flash-result", "ethaddr.txt", "onekvm"])
-            self.assertTrue((top / "storage/onekvm/config/web.json").is_file())
-            # Later top-level entries, such as isolated module overlays, stay.
-            (top / "onekvm-kernel-module-overlays").mkdir()
-            self.assertEqual(self.migrate(top).returncode, 0)
-            self.assertTrue((top / "onekvm-kernel-module-overlays").is_dir())
+            temp = Path(temp)
+            block, tools, calls = temp / "block", temp / "bin", temp / "calls"
+            (block / "mmcblk1").mkdir(parents=True)
+            (block / "mmcblk1" / "size").write_text("%d\n" % card_sectors)
+            tools.mkdir()
+            p4 = block / "mmcblk1p4"
 
-    def test_new_userdata_gets_an_empty_storage(self):
-        with tempfile.TemporaryDirectory() as temp:
-            top = Path(temp)
-            (top / "lost+found").mkdir()
-            self.assertEqual(self.migrate(top).returncode, 0)
-            self.assertEqual(list((top / "storage").iterdir()), [])
-            self.assertTrue((top / ".onekvm-storage-migrated").exists())
+            def add_p4(start):
+                p4.mkdir()
+                (p4 / "start").write_text("%d\n" % start)
+                (temp / "mmcblk1p4").write_text("")
 
-    def test_an_interrupted_move_resumes(self):
-        with tempfile.TemporaryDirectory() as temp:
-            top = Path(temp)
-            (top / "storage/onekvm").mkdir(parents=True)
-            (top / "openssh").mkdir()
-            self.assertEqual(self.migrate(top).returncode, 0)
-            self.assertEqual(sorted(path.name for path in (top / "storage").iterdir()),
-                             ["onekvm", "openssh"])
+            if p4_start is not None:
+                add_p4(p4_start)
+            stubs = {
+                "sfdisk": f'printf "sfdisk %s <%s>\\n" "$*" "$(cat)" >>"{calls}"',
+                "partx": f'echo "partx $*" >>"{calls}"; mkdir -p "{p4}"; echo 1343488 >"{p4}/start"; '
+                         f': >"{temp}/mmcblk1p4"',
+                "blkid": f'echo "blkid $*" >>"{calls}"; exit {blkid_rc}',
+                "mkfs.ext4": f'echo "mkfs.ext4 $*" >>"{calls}"',
+                "sleep": ":",
+            }
+            for name, body in stubs.items():
+                path = tools / name
+                path.write_text(f"#!/bin/sh\n{body}\n")
+                path.chmod(path.stat().st_mode | stat.S_IXUSR)
+            script = ((ROOT / "picokvm-prepare-storage").read_text()
+                      .replace("/sys/class/block", str(block))
+                      .replace("disk=/dev/mmcblk1", f"disk={temp}/mmcblk1")
+                      .replace('[ -b "$part" ]', '[ -e "$part" ]'))
+            result = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True,
+                                    env={"PATH": f"{tools}:{os.environ['PATH']}"})
+            lines = calls.read_text().replace(str(temp), "").splitlines() if calls.exists() else []
+            return result.returncode, lines
+
+    def test_a_new_card_gets_userdata_up_to_its_end(self):
+        rc, calls = self.run_tool()
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [
+            "sfdisk --no-reread --no-tell-kernel --wipe never --wipe-partitions never -q -N 4 "
+            "/mmcblk1 <start=1343488, type=83>",
+            "partx --add --nr 4 /mmcblk1",
+            "blkid -p /mmcblk1p4",
+            "mkfs.ext4 -q -F -L userdata -m 0 -E lazy_itable_init=1,lazy_journal_init=1 /mmcblk1p4",
+        ])
+
+    def test_existing_userdata_is_kept(self):
+        self.assertEqual(self.run_tool(p4_start=1343488, blkid_rc=0), (0, ["blkid -p /mmcblk1p4"]))
+
+    def test_a_blank_userdata_partition_is_formatted(self):
+        rc, calls = self.run_tool(p4_start=1343488)
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[-1].split()[0], "mkfs.ext4")
+
+    def test_other_partitions_and_small_cards_are_left_alone(self):
+        self.assertEqual(self.run_tool(p4_start=2758208), (1, []))
+        self.assertEqual(self.run_tool(card_sectors=1343488 + 524287), (1, []))
+        self.assertEqual(self.run_tool(p4_start=1343488, blkid_rc=4), (1, ["blkid -p /mmcblk1p4"]))
 
 
 class Checkpoints(unittest.TestCase):
