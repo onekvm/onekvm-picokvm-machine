@@ -56,6 +56,7 @@ initramfs adds p4 to the partition table and formats it as ext4.
 | `/data` | Inside the userdata upper |
 | `/mnt/storage` | `storage/` on userdata |
 | `/media/userdata`, `/mnt/.rofs` | The whole userdata partition and the slot root |
+| `/boot` | p1 (FAT32), read-only, mounted by `boot.mount` |
 
 Writing the SD image again keeps userdata and with it settings, `/data` and
 installed extensions. A userdata partition without a file system is formatted

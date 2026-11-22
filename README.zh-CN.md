@@ -53,6 +53,7 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | `/data` | userdata 的 upper 内 |
 | `/mnt/storage` | userdata 的 `storage/` |
 | `/media/userdata`、`/mnt/.rofs` | 整个 userdata 分区和槽位根 |
+| `/boot` | p1（FAT32），只读，由 `boot.mount` 挂载 |
 
 重新刷写 SD 镜像后 userdata 保留，设置、`/data` 和已装扩展都不丢。userdata 没有文件系统时
 格式化为 ext4；是无法识别的文件系统时保持不动，此时改动只保留到下次重启。

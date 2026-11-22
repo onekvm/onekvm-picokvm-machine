@@ -1,0 +1,10 @@
+[Unit]
+Description=Boot partition (boot images and boot-slot)
+# Read-only: nothing writes it at run time, and a power cut cannot leave it
+# dirty. Remount it read-write to change it.
+
+[Mount]
+What=/dev/mmcblk1p1
+Where=/boot
+Type=vfat
+Options=ro
