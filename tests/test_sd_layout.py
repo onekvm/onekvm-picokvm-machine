@@ -85,6 +85,27 @@ class Layout(unittest.TestCase):
         self.assertEqual(mkfs[mkfs.index("-F") + 1], "32")
         self.assertEqual(mkfs[mkfs.index("-h") + 1], str(sd.BOOT_START))
 
+    def test_fat_carries_recovery_zip(self):
+        copied = {}
+
+        def run(command, check, stdout=None):
+            if command[0] == "mcopy":
+                copied[command[-1]] = Path(command[-2]).read_bytes()
+            elif command[0] == "mtype":
+                return types.SimpleNamespace(stdout=copied[command[-1]])
+            return types.SimpleNamespace(stdout=b"")
+
+        with tempfile.TemporaryDirectory() as temp:
+            fit = Path(temp) / "boot.itb"
+            fit.write_bytes(b"fit")
+            recovery = Path(temp) / "onekvm-recovery.zip"
+            recovery.write_bytes(b"PK\x03\x04zip")
+            with patch.object(sd.subprocess, "run", side_effect=run):
+                sd.boot_fat(Path(temp) / "boot.fat", fit, recovery)
+        self.assertEqual(copied["::recovery.zip"], b"PK\x03\x04zip")
+        self.assertEqual(sorted(copied), ["::boot-a.itb", "::boot-b.itb", "::boot-slot",
+                                          "::recovery.zip"])
+
 
 @unittest.skipUnless(shutil.which("busybox"), "needs BusyBox, as in the initramfs")
 class LayoutCheck(unittest.TestCase):

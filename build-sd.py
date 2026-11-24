@@ -6,7 +6,8 @@
   0        MBR. The boot code area stays zero.
   64       idbloader.img: the RV1106 DDR blob and the SPL, read by the boot ROM
   16384    u-boot.img, read by the SPL
-  32768    p1 FAT32 128 MiB, active: boot-a.itb, boot-b.itb, boot-slot
+  32768    p1 FAT32 128 MiB, active: boot-a.itb, boot-b.itb, boot-slot and
+           recovery.zip (the Recovery web page and its tools)
   294912   p2 read-only root A, 256 MiB SquashFS
   819200   p3 read-only root B, 256 MiB, the same root
   1343488  p4 userdata, created by the initramfs on first boot up to the card end
@@ -56,8 +57,8 @@ def mbr():
     return bytes(table)
 
 
-def boot_fat(path, fit):
-    """p1 with both slots' FIT and boot-slot A; the copies are read back."""
+def boot_fat(path, fit, recovery=None):
+    """p1 with both slots' FIT, boot-slot A and recovery.zip; the copies are read back."""
     with path.open("wb") as f:
         f.truncate(BOOT_SECTORS * 512)
     # Hidden sectors = partition start.
@@ -65,13 +66,18 @@ def boot_fat(path, fit):
                     "-n", "ONEKVMBOOT", str(path)], check=True, stdout=subprocess.DEVNULL)
     slot_file = path.with_suffix(".slot")
     slot_file.write_text("A\n")
-    for source, name in ((fit, "boot-a.itb"), (fit, "boot-b.itb"), (slot_file, "boot-slot")):
+    files = [(fit, "boot-a.itb"), (fit, "boot-b.itb"), (slot_file, "boot-slot")]
+    if recovery:
+        files.append((recovery, "recovery.zip"))
+    for source, name in files:
         subprocess.run(["mcopy", "-i", str(path), str(source), "::" + name], check=True)
     slot_file.unlink()
-    for name in ("boot-a.itb", "boot-b.itb"):
+    for source, name in files:
+        if source == slot_file:
+            continue
         copy = subprocess.run(["mtype", "-i", str(path), "::" + name], check=True,
                               stdout=subprocess.PIPE).stdout
-        if copy != fit.read_bytes():
+        if copy != source.read_bytes():
             raise ValueError("FAT copy differs: " + name)
 
 
@@ -86,6 +92,7 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("idbloader", "uboot", "boot", "rootfs", "output"):
         p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--recovery", type=Path, help="recovery.zip for p1")
     a = p.parse_args()
     loader = check(a.idbloader, IDBLOCK_MAGIC, (UBOOT_START - IDBLOADER_START) * 512,
                    "a Rockchip idblock")
@@ -93,7 +100,9 @@ def main():
     check(a.boot, FDT_MAGIC, FIT_MAX, "a FIT image")
     root = check(a.rootfs, SQUASHFS_MAGIC, SLOT_SECTORS * 512, "a SquashFS image")
     bootfs = a.output.with_suffix(".fat")
-    boot_fat(bootfs, a.boot)
+    if a.recovery and not a.recovery.read_bytes().startswith(b"PK\x03\x04"):
+        raise ValueError("%s is not a zip archive" % a.recovery)
+    boot_fat(bootfs, a.boot, a.recovery)
     with a.output.open("wb") as f:
         f.truncate(USERDATA_START * 512)
         f.write(mbr())

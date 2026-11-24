@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -217,6 +218,142 @@ class Checkpoints(unittest.TestCase):
                       (UNITS / "onekvm-boot-progress-sysinit.service").read_text().splitlines())
         self.assertIn("After=basic.target onekvm-boot-progress-sysinit.service",
                       (UNITS / "onekvm-boot-progress-basic.service").read_text().splitlines())
+
+
+@unittest.skipUnless(shutil.which("busybox"), "needs BusyBox, as in the initramfs")
+class Recovery(unittest.TestCase):
+    """The shared Recovery hook runs before any slot is mounted."""
+
+    def index(self, text):
+        # A call is its own line; other statements start with the text.
+        lines = init_lines()
+        return next(i for i, line in enumerate(lines)
+                    if line == text or (" " in text and line.startswith(text)))
+
+    def run_script(self, script, tools=(), files=None):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            for name, data in (files or {}).items():
+                (temp / name).write_bytes(data)
+            bin_dir = temp / "bin"
+            bin_dir.mkdir()
+            busybox = shutil.which("busybox")
+            for applet in ("hexdump", "sed", "mkdir", "printf", "cat", "grep"):
+                os.symlink(busybox, bin_dir / applet)
+            for name, body in tools:
+                path = bin_dir / name
+                path.write_text(f"#!{busybox} sh\n{body.replace('@TEMP@', str(temp))}\n")
+                path.chmod(path.stat().st_mode | stat.S_IXUSR)
+            script = script.replace("/run/", f"{temp}/run/").replace("@TEMP@", str(temp))
+            result = subprocess.run([busybox, "sh", "-c", script], env={"PATH": str(bin_dir)},
+                                    capture_output=True, text=True, check=True)
+            calls = (temp / "calls").read_text() if (temp / "calls").exists() else ""
+            status = temp / "run" / "onekvm-boot-fat" / "status"
+            return result.stdout, calls, status.read_text().strip() if status.exists() else None
+
+    def test_recovery_runs_before_the_slot_root_and_after_the_layout_check(self):
+        order = [
+            "ab_layout || fail",
+            "boot_fat_check",
+            "if [ ! -e /sys/class/block/mmcblk1p4 ] && mount -t squashfs",
+            "recovery_check",
+            'mount -t squashfs -o ro "$root" /rofs',
+        ]
+        positions = [self.index(text) for text in order]
+        self.assertEqual(positions, sorted(positions))
+        # The new userdata partition is made with the slot root released again.
+        create = self.index("if [ ! -e /sys/class/block/mmcblk1p4 ]")
+        self.assertIn("umount /rofs || fail 'cannot release the slot root'",
+                      [line.strip() for line in init_lines()[create:create + 4]])
+
+    def test_board_hooks_draw_the_screen(self):
+        check = function("recovery_check")
+        self.assertIn(". /init.d/20-recovery", check)
+        self.assertIn("recovery_board_enter() { picokvm_recovery_enter; }", check)
+        self.assertIn('recovery_board_addresses() { picokvm_recovery_addresses "$1"; }', check)
+        self.assertIn("recovery_board_usb_ready() { picokvm_recovery_usb_ready; }", check)
+        self.assertIn("ONEKVM_RECOVERY_USB_PRODUCT='OneKVM PicoKVM Recovery'", check)
+        self.assertLess(check.index(". /init.d/20-recovery"), check.index("recovery_board_enter()"))
+
+    def test_screen_lists_the_recovery_addresses(self):
+        banner = ("OneKVM recovery web (system, dhcp)\\n  DHCP http://10.0.0.5/\\n  https://10.0.0.5/\\n"
+                  "  FALLBACK http://192.168.233.10/\\n  https://192.168.233.10/\\n")
+        script = "\n".join([function("recovery_text"), function("picokvm_recovery_enter"),
+                            function("picokvm_recovery_addresses")]) + f"""
+splash=1
+picokvm_recovery_enter
+picokvm_recovery_addresses "$(printf '{banner}')"
+"""
+        splash = 'for a in "$@"; do printf "%s|" "$a" >>@TEMP@/calls; done; printf "#" >>@TEMP@/calls'
+        _, calls, _ = self.run_script(script, [("onekvm-boot-splash", splash)])
+        usb = "USB: the whole SD card is a drive. Write the OneKVM PicoKVM image to it, then restart."
+        finish, enter, addresses, _ = calls.split("#")
+        self.assertEqual(finish, "finish|")
+        self.assertEqual(enter, "--message|Recovery mode\nWaiting for an IP address\n\n" + usb + "|recovery|")
+        self.assertEqual(addresses, "--message|Recovery mode\nhttps://10.0.0.5/\nhttps://192.168.233.10/\n\n"
+                         + usb + "|recovery|")
+
+    def test_no_panel_means_no_recovery_screen(self):
+        script = "\n".join([function("recovery_text"), function("picokvm_recovery_enter"),
+                            function("picokvm_recovery_addresses")]) + """
+splash=
+picokvm_recovery_enter
+picokvm_recovery_addresses '  https://10.0.0.5/'
+"""
+        _, calls, _ = self.run_script(script, [("onekvm-boot-splash", "echo $* >>@TEMP@/calls")])
+        self.assertEqual(calls, "")
+
+    def usb_ready(self, answer_after, answer="SDP"):
+        """Charger detection answers after `answer_after` waits (None: never)."""
+        script = function("picokvm_recovery_usb_ready").replace(
+            "/sys/class/extcon/", "@TEMP@/extcon/") + "\npicokvm_recovery_usb_ready\n"
+        lines = "USB=0\nUSB-HOST=0\nSDP=0\nCDP=0\nDCP=0\nSLOW-CHARGER=0\n"
+        done = lines.replace(f"{answer}=0", f"{answer}=1")
+        usleep = (f'echo "usleep $1" >>@TEMP@/calls; '
+                  f'[ $(grep -c usleep @TEMP@/calls) -lt {answer_after or 10**6} ] || '
+                  f"printf '{done}' >@TEMP@/extcon/extcon0/state")
+        initial = done if answer_after == 0 else lines
+        script = f"mkdir -p @TEMP@/extcon/extcon0; printf '{initial}' >@TEMP@/extcon/extcon0/state\n" + script
+        out, calls, _ = self.run_script(script, [("usleep", usleep)])
+        return out, calls.splitlines()
+
+    def test_the_gadget_waits_for_charger_detection(self):
+        self.assertEqual(self.usb_ready(0), ("", []))
+        out, calls = self.usb_ready(7)
+        self.assertEqual((out, calls), ("", ["usleep 100000"] * 7))
+        # A charger answer ends the wait too; the gadget then cannot connect anyway.
+        self.assertEqual(len(self.usb_ready(3, "DCP")[1]), 3)
+
+    def test_without_a_usb_host_the_gadget_starts_after_five_seconds(self):
+        out, calls = self.usb_ready(None)
+        self.assertEqual(len(calls), 50)
+        self.assertIn("no USB host detected", out)
+
+    def fat_check(self, state, fsck_rc=0):
+        script = function("bytes_hex") + "\n" + function("boot_fat_check") + "\nboot_fat_check\n"
+        script = script.replace("/dev/mmcblk1p1", "@TEMP@/p1")
+        fsck = f'echo "fsck $*" >>@TEMP@/calls; exit {fsck_rc}'
+        boot_sector = bytes(0x41) + bytes([state]) + bytes(512 - 0x42)
+        out, calls, status = self.run_script(script, [("fsck.fat", fsck)], {"p1": boot_sector})
+        return out, calls.splitlines(), status
+
+    def test_a_clean_boot_partition_is_not_checked(self):
+        _, calls, status = self.fat_check(0x00)
+        self.assertEqual((calls, status), ([], None))
+        _, calls, status = self.fat_check(0x02)
+        self.assertEqual((calls, status), ([], None))
+
+    def test_a_dirty_boot_partition_is_repaired(self):
+        out, calls, status = self.fat_check(0x01, fsck_rc=1)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("-a -w", calls[0])
+        self.assertIsNone(status)
+        self.assertIn("repaired", out)
+
+    def test_a_failed_repair_is_recorded_for_recovery(self):
+        _, calls, status = self.fat_check(0x01, fsck_rc=4)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(status, "failed")
 
 
 if __name__ == "__main__":

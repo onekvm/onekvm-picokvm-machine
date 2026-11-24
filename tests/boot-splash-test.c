@@ -259,9 +259,49 @@ static void check_animation(size_t stride)
     free(before);
 }
 
+static unsigned text_rows(const uint16_t *frame)
+{
+    unsigned rows = 0;
+    for (unsigned row = 0; row < RECOVERY_ROWS; row++) {
+        unsigned top = RECOVERY_TEXT_Y + row * (LOG_FONT_HEIGHT + 1);
+        int lit = 0;
+        for (unsigned y = top; y < top + LOG_FONT_HEIGHT && !lit; y++)
+            for (unsigned x = 0; x < WIDTH && !lit; x++)
+                lit = frame[y * WIDTH + x] == rgb565(234, 238, 245);
+        rows += lit;
+    }
+    return rows;
+}
+
+/* Recovery: the logo, then one row per line, wrapped and cut to the panel. */
+static void check_recovery(void)
+{
+    static uint16_t frame[WIDTH * HEIGHT];
+    char many[256] = "";
+
+    assert(RECOVERY_COLUMNS == 30 && RECOVERY_ROWS >= 10);
+    assert(RECOVERY_TEXT_Y + RECOVERY_ROWS * (LOG_FONT_HEIGHT + 1) <= HEIGHT);
+    render_recovery(frame, NULL);
+    assert(text_rows(frame) == 1);
+    for (unsigned y = 0; y < RECOVERY_LOGO_Y; y++)
+        for (unsigned x = 0; x < WIDTH; x++)
+            assert(frame[y * WIDTH + x] == background());
+    render_recovery(frame, "Recovery mode\nhttps://192.168.100.200/\n\nUSB: the whole SD card is a drive.");
+    /* The empty line stays empty; the long one wraps into two rows. */
+    assert(text_rows(frame) == 4);
+    for (unsigned i = 0; i < 20; i++)
+        strcat(many, "line\n");
+    render_recovery(frame, many);
+    assert(text_rows(frame) == RECOVERY_ROWS);
+    /* A word longer than a row is split instead of looping. */
+    render_recovery(frame, "0123456789012345678901234567890123456789");
+    assert(text_rows(frame) == 2);
+}
+
 int main(void)
 {
     check_panel();
+    check_recovery();
     check_layout(480);
     check_layout(512);
     check_render();
@@ -269,6 +309,6 @@ int main(void)
     check_boot_progress(512);
     check_animation(480);
     check_animation(512);
-    puts("PicoKVM boot splash format, layout, progress and animation tests passed");
+    puts("PicoKVM boot splash format, layout, progress, animation and Recovery tests passed");
     return 0;
 }

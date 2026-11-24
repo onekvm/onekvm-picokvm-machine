@@ -4,7 +4,8 @@
   "name": "PicoKVM",
   "capabilities": {
     "audio": true,
-    "h264_high": true
+    "h264_high": true,
+    "recovery": true
   },
   "defaults": {
     "network.hostname": "onekvm-picokvm",

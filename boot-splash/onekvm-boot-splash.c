@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 /*
- * PicoKVM boot screen and boot bar on the 240x240 ST7789V framebuffer.
- * Adapted from onekvm-nanokvm-go-machine; the PicoKVM panel is not rotated
- * and only has the boot screen.
+ * PicoKVM boot screen and boot bar on the 240x240 ST7789V framebuffer, and
+ * the Recovery screen. Adapted from onekvm-nanokvm-go-machine; the PicoKVM
+ * panel is not rotated.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <dirent.h>
@@ -35,6 +35,7 @@ struct splash_asset {
 };
 
 #include "assets.h"
+#include "log-font.h"
 
 static uint16_t rgb565(unsigned r, unsigned g, unsigned b)
 {
@@ -157,6 +158,66 @@ static unsigned boot_stage_target(int stage, unsigned long elapsed_ms)
         permille = 900 + 80 * late / (late + usual);
     }
     return base + (unsigned)(span * permille / 1000);
+}
+
+/*
+ * Recovery: the logo above up to RECOVERY_ROWS lines of text. A newline
+ * starts a line; longer lines wrap at spaces. Text that does not fit ends
+ * in "...".
+ */
+enum { RECOVERY_LOGO_Y = 24, RECOVERY_TEXT_Y = 92, RECOVERY_LEFT = 12,
+       RECOVERY_COLUMNS = (WIDTH - 2 * RECOVERY_LEFT) / LOG_FONT_WIDTH,
+       RECOVERY_ROWS = (HEIGHT - RECOVERY_TEXT_Y - 8) / (LOG_FONT_HEIGHT + 1) };
+
+static void draw_glyph(uint16_t *frame, unsigned row, unsigned col, unsigned char c)
+{
+    if (c < 32 || c > 126)
+        c = '?';
+    for (unsigned y = 0; y < LOG_FONT_HEIGHT; y++)
+        for (unsigned x = 0; x < LOG_FONT_WIDTH; x++)
+            if (log_font[c - 32][y] & (1u << x))
+                frame[(RECOVERY_TEXT_Y + row * (LOG_FONT_HEIGHT + 1) + y) * WIDTH +
+                      RECOVERY_LEFT + col * LOG_FONT_WIDTH + x] = rgb565(234, 238, 245);
+}
+
+static void draw_text(uint16_t *frame, const char *text)
+{
+    unsigned row = 0;
+
+    while (*text && row < RECOVERY_ROWS) {
+        size_t line = strcspn(text, "\n"), count = line;
+        int last = row == RECOVERY_ROWS - 1;
+
+        if (count > RECOVERY_COLUMNS) {
+            count = RECOVERY_COLUMNS;
+            while (count && text[count] != ' ')
+                count--;
+            if (!count)
+                count = RECOVERY_COLUMNS;
+        }
+        /* Mark text that the last row cannot hold. */
+        int cut = last && (count < line || text[line]);
+        for (size_t col = 0; col < count; col++)
+            draw_glyph(frame, row, (unsigned)col,
+                       cut && col + 3 >= RECOVERY_COLUMNS ? '.' : (unsigned char)text[col]);
+        if (cut)
+            for (size_t col = count; col < RECOVERY_COLUMNS && col + 3 >= RECOVERY_COLUMNS; col++)
+                draw_glyph(frame, row, (unsigned)col, '.');
+        text += count;
+        while (*text == ' ')
+            text++;
+        if (*text == '\n' && count == line)
+            text++;
+        row++;
+    }
+}
+
+static void render_recovery(uint16_t *frame, const char *message)
+{
+    for (unsigned i = 0; i < WIDTH * HEIGHT; i++)
+        frame[i] = background();
+    draw_asset(frame, &logo_boot, RECOVERY_LOGO_Y);
+    draw_text(frame, message && *message ? message : "Recovery");
 }
 
 /* The boot screen: logo, caption and the bar at `progress` percent. */
@@ -580,14 +641,16 @@ static int parse_percent(const char *text)
 int main(int argc, char **argv)
 {
     uint16_t frame[WIDTH * HEIGHT];
-    const char *preview = NULL, *device = "/dev/fb0";
-    int progress = 0, bar_only = 0;
+    const char *preview = NULL, *device = "/dev/fb0", *message = NULL;
+    int progress = 0, bar_only = 0, recovery = 0;
 
     while (argc >= 3) {
         if (!strcmp(argv[1], "--output"))
             preview = argv[2];
         else if (!strcmp(argv[1], "--framebuffer"))
             device = argv[2];
+        else if (!strcmp(argv[1], "--message"))
+            message = argv[2];
         else if (!strcmp(argv[1], "--progress") && (progress = parse_percent(argv[2])) >= 0)
             ;
         else
@@ -602,14 +665,20 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "progress") && !preview &&
         (progress = parse_percent(argv[2])) >= 0) {
         bar_only = 1;
+    } else if (argc == 2 && !strcmp(argv[1], "recovery")) {
+        recovery = 1;
     } else if (!(argc == 2 && !strcmp(argv[1], "boot"))) {
         fprintf(stderr, "Usage: onekvm-boot-splash [--progress PERCENT|CHECKPOINT] "
                 "[--output FILE.ppm | --framebuffer /dev/fb0] boot\n"
+                "       onekvm-boot-splash [--message TEXT] "
+                "[--output FILE.ppm | --framebuffer /dev/fb0] recovery\n"
                 "       onekvm-boot-splash [--framebuffer /dev/fb0] {progress PERCENT|CHECKPOINT | animate}\n"
                 "       onekvm-boot-splash finish\n");
         return 2;
     }
-    if (!bar_only)
+    if (recovery)
+        render_recovery(frame, message);
+    else if (!bar_only)
         render(frame, (unsigned)progress);
     if ((preview ? write_preview(preview, frame) : show_panel(device, frame, bar_only ? progress : -1)) < 0) {
         perror("onekvm-boot-splash");

@@ -9,10 +9,10 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 
 | Package | Files | Content |
 | --- | --- | --- |
-| `onekvm-picokvm-init` | `init` | Initramfs `/init`: continues the U-Boot boot screen and keeps its bar moving, mounts the root of the slot U-Boot loaded and starts systemd |
-| `onekvm-boot-splash` | `boot-splash/` | Boot screen, boot bar and its animator on the panel, for the initramfs, the root system and the screen service |
+| `onekvm-picokvm-init` | `init` | Initramfs `/init`: continues the U-Boot boot screen and keeps its bar moving, runs the OneKVM Recovery check, mounts the root of the slot U-Boot loaded and starts systemd |
+| `onekvm-boot-splash` | `boot-splash/` | Boot screen, boot bar and its animator on the panel, for the initramfs, the root system and the screen service; the Recovery screen |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | Units that advance the boot bar while the root system starts |
-| `onekvm-machine-picokvm` | `machine`, `machine.json`, `picokvm-prepare-storage` | Machine identity; the initramfs runs `picokvm-prepare-storage` to create userdata on a new card and format it |
+| `onekvm-machine-picokvm` | `machine`, `machine.json`, `picokvm-prepare-storage`, `boot.mount`, `systemd/`, `picokvm-clear-boot-retry` | Machine identity; the initramfs runs `picokvm-prepare-storage` to create userdata on a new card and format it; `/boot`; clears the Recovery boot counter after a good boot |
 
 `build-sd.py` composes the SD image for the `onekvm-picokvm-sd` recipe.
 
@@ -22,7 +22,7 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 | --- | --- |
 | OneKVM U-Boot (`onekvm-picokvm-uboot`) | Draws the boot screen with an empty bar, fills 2% once the slot's boot image is read and 4% before Linux starts. Marks the panel node `onekvm,boot-logo` and sets `rauc.slot` to the slot it loaded |
 | Linux `fb_st7789v` | Keeps the U-Boot screen: no panel reset, no empty first frame |
-| Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; mounts root A (`mmcblk1p2`) or root B (`mmcblk1p3`) read-only as SquashFS below an overlay whose upper is on userdata (`mmcblk1p4`), marks `storage` and runs `switch_root` |
+| Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; repairs a boot partition left dirty by a power cut, runs [Recovery](#recovery); mounts root A (`mmcblk1p2`) or root B (`mmcblk1p3`) read-only as SquashFS below an overlay whose upper is on userdata (`mmcblk1p4`), marks `storage` and runs `switch_root` |
 | `onekvm-boot-progress-*.service` | Mark `early`, `sysinit` and `basic` |
 | Screen service | Marks `screen`, runs `onekvm-boot-splash finish` and draws its first frame |
 
@@ -40,7 +40,7 @@ sectors:
 | 0 | MBR |
 | 64 | `idbloader.img`: the RV1106 DDR blob and the SPL |
 | 16384 | `u-boot.img` |
-| 32768 | p1, FAT32, 128 MiB: `boot-a.itb`, `boot-b.itb` and `boot-slot` |
+| 32768 | p1, FAT32, 128 MiB: `boot-a.itb`, `boot-b.itb`, `boot-slot` and `recovery.zip` |
 | 294912 | p2, root A, 256 MiB SquashFS |
 | 819200 | p3, root B, 256 MiB SquashFS, the same root |
 | 1343488 | p4, userdata up to the end of the card |
@@ -56,12 +56,43 @@ initramfs adds p4 to the partition table and formats it as ext4.
 | `/data` | Inside the userdata upper |
 | `/mnt/storage` | `storage/` on userdata |
 | `/media/userdata`, `/mnt/.rofs` | The whole userdata partition and the slot root |
-| `/boot` | p1 (FAT32), read-only, mounted by `boot.mount` |
+| `/boot` | p1 (FAT32), read-write, mounted by `boot.mount` |
 
 Writing the SD image again keeps userdata and with it settings, `/data` and
 installed extensions. A userdata partition without a file system is formatted
 as ext4; one with an unknown file system is left alone, and changes then last
 only until the next restart.
+
+## Recovery
+
+The initramfs sources the shared OneKVM Recovery hook (`onekvm-nanokvm-recovery`,
+`/init.d/20-recovery`) before it mounts any partition, as on the NanoKVM Go.
+A card without userdata gets it first, since Recovery checks all four
+partitions.
+
+| Entry | Condition |
+| --- | --- |
+| Web UI | Recovery in the system settings writes `/boot/nextboot-mode.txt` and restarts |
+| Kernel command line | `onekvm_recovery=1`, e.g. set at the U-Boot prompt |
+| Boot counter | Ten boots in a row that did not run two minutes with `onekvm.service` active (`onekvm-boot-success.timer`) |
+
+PicoKVM has no button that Linux can read, so there is no button entry.
+Recovery shows on the USB port as `3346:1009` (`OneKVM PicoKVM Recovery`)
+with the whole SD card as a writable drive and a CDC ACM console; the serial
+console is `ttyS0`. The gadget binds only after the USB PHY has finished
+telling a computer from a charger (at most 5 s without a cable): bound during
+that check, the PHY takes the computer for a charger and switches the port
+off. With
+`recovery.zip` on p1 it also serves the Recovery web page on Ethernet
+(ports 80 and 443) for resetting the Web user, factory reset and restart;
+PicoKVM has no firmware update package, so the page offers no firmware
+upload. The screen shows the Recovery addresses and how to write the card.
+A factory reset formats userdata as ext4.
+
+Before any boot, a boot partition whose dirty flag is set (byte 0x41, bit
+0, left by a power cut while mounted read-write) is repaired with
+`fsck.fat -a`; if that fails, this boot is neither counted nor sent to
+Recovery automatically.
 
 ## Boot screen
 

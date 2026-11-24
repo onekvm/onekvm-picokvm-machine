@@ -9,10 +9,10 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 
 | 软件包 | 文件 | 内容 |
 | --- | --- | --- |
-| `onekvm-picokvm-init` | `init` | initramfs `/init`：接着 U-Boot 的启动画面推进进度条，挂载 U-Boot 所选槽位的根分区并启动 systemd |
-| `onekvm-boot-splash` | `boot-splash/` | 屏幕上的启动画面、进度条及其动画，供 initramfs、根系统和屏幕服务使用 |
+| `onekvm-picokvm-init` | `init` | initramfs `/init`：接着 U-Boot 的启动画面推进进度条，执行 OneKVM Recovery 检查，挂载 U-Boot 所选槽位的根分区并启动 systemd |
+| `onekvm-boot-splash` | `boot-splash/` | 屏幕上的启动画面、进度条及其动画，供 initramfs、根系统和屏幕服务使用；Recovery 画面 |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | 根系统启动过程中推进进度条的单元 |
-| `onekvm-machine-picokvm` | `machine`、`machine.json`、`picokvm-prepare-storage` | 机型标识；新卡上 initramfs 用 `picokvm-prepare-storage` 创建并格式化 userdata |
+| `onekvm-machine-picokvm` | `machine`、`machine.json`、`picokvm-prepare-storage`、`boot.mount`、`systemd/`、`picokvm-clear-boot-retry` | 机型标识；新卡上 initramfs 用 `picokvm-prepare-storage` 创建并格式化 userdata；`/boot`；正常启动后清零 Recovery 启动计数 |
 
 `build-sd.py` 为 `onekvm-picokvm-sd` 配方生成 SD 镜像。
 
@@ -22,7 +22,7 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | --- | --- |
 | OneKVM U-Boot（`onekvm-picokvm-uboot`） | 画出带空进度条的启动画面，读完槽位启动镜像填到 2%，启动 Linux 前填到 4%；给屏幕节点加 `onekvm,boot-logo`，并把 `rauc.slot` 设为所加载的槽位 |
 | Linux `fb_st7789v` | 保留 U-Boot 的画面：不复位屏幕，不发送空白首帧 |
-| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；以 SquashFS 只读挂载 A 槽根（`mmcblk1p2`）或 B 槽根（`mmcblk1p3`），上面叠加 upper 在 userdata（`mmcblk1p4`）上的 overlay，标记 `storage` 后 `switch_root` |
+| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；修复断电留下脏标记的启动分区，执行 [Recovery](#recovery)；以 SquashFS 只读挂载 A 槽根（`mmcblk1p2`）或 B 槽根（`mmcblk1p3`），上面叠加 upper 在 userdata（`mmcblk1p4`）上的 overlay，标记 `storage` 后 `switch_root` |
 | `onekvm-boot-progress-*.service` | 依次标记 `early`、`sysinit`、`basic` |
 | 屏幕服务 | 标记 `screen`，运行 `onekvm-boot-splash finish` 后画出第一帧 |
 
@@ -38,7 +38,7 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | 0 | MBR |
 | 64 | `idbloader.img`：RV1106 DDR 初始化程序和 SPL |
 | 16384 | `u-boot.img` |
-| 32768 | p1，FAT32，128 MiB：`boot-a.itb`、`boot-b.itb` 和 `boot-slot` |
+| 32768 | p1，FAT32，128 MiB：`boot-a.itb`、`boot-b.itb`、`boot-slot` 和 `recovery.zip` |
 | 294912 | p2，A 槽根，256 MiB SquashFS |
 | 819200 | p3，B 槽根，256 MiB SquashFS，与 A 槽相同 |
 | 1343488 | p4，userdata，直到卡末尾 |
@@ -53,10 +53,33 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | `/data` | userdata 的 upper 内 |
 | `/mnt/storage` | userdata 的 `storage/` |
 | `/media/userdata`、`/mnt/.rofs` | 整个 userdata 分区和槽位根 |
-| `/boot` | p1（FAT32），只读，由 `boot.mount` 挂载 |
+| `/boot` | p1（FAT32），读写，由 `boot.mount` 挂载 |
 
 重新刷写 SD 镜像后 userdata 保留，设置、`/data` 和已装扩展都不丢。userdata 没有文件系统时
 格式化为 ext4；是无法识别的文件系统时保持不动，此时改动只保留到下次重启。
+
+## Recovery
+
+与 NanoKVM Go 相同，initramfs 在挂载任何分区之前载入共用的 OneKVM Recovery hook
+（`onekvm-nanokvm-recovery` 的 `/init.d/20-recovery`）。Recovery 校验全部四个分区，
+所以没有 userdata 的卡先建立 userdata。
+
+| 入口 | 条件 |
+| --- | --- |
+| 网页 | 系统设置中的 Recovery 写入 `/boot/nextboot-mode.txt` 后重启 |
+| 内核命令行 | `onekvm_recovery=1`，例如在 U-Boot 提示符下临时设置 |
+| 启动计数 | 连续 10 次启动都没有在 `onekvm.service` 运行的情况下满 2 分钟（`onekvm-boot-success.timer`） |
+
+PicoKVM 没有 Linux 能读取的按键，因此没有按键入口。Recovery 在 USB 口上显示为
+`3346:1009`（`OneKVM PicoKVM Recovery`），整张 SD 卡是一个可写的盘，另有 CDC ACM 控制台；
+串口控制台为 `ttyS0`。gadget 要等 USB PHY 区分完电脑与充电器后才绑定（没有线缆时最多等
+5 秒）：检测期间绑定会让 PHY 把电脑当作充电器并关闭端口。
+p1 上有 `recovery.zip` 时，还在以太网上提供 Recovery 网页（80、443 端口），可重置网页用户、
+恢复出厂设置和重启；PicoKVM 没有固件更新包，网页不提供固件上传。屏幕显示 Recovery 地址
+和写卡方法。恢复出厂设置把 userdata 格式化为 ext4。
+
+每次启动前，启动分区的脏标记（字节 0x41 的 bit 0，读写挂载时断电留下）置位时用
+`fsck.fat -a` 修复；修复失败时，本次启动不计数，也不会自动进入 Recovery。
 
 ## 启动画面
 

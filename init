@@ -1,6 +1,7 @@
 #!/bin/sh
-# PicoKVM initramfs: keep the boot screen moving, mount the read-only slot root
-# below an overlay on userdata and hand over to systemd.
+# PicoKVM initramfs: keep the boot screen moving, run the shared OneKVM
+# Recovery check, mount the read-only slot root below an overlay on userdata
+# and hand over to systemd.
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 mkdir -p /dev /proc /sys /run
 mount -t devtmpfs devtmpfs /dev
@@ -75,6 +76,101 @@ mount_userdata() {
     prepare_userdata && mount -t ext4 -o noatime /dev/mmcblk1p4 /userdata
 }
 
+# Linux marks a mounted read-write FAT32 volume dirty (bit 0 of byte 0x41)
+# until it unmounts; a power cut leaves the mark. Repair it before anything
+# mounts the boot partition. A failed repair is recorded for the Recovery
+# hook, which then neither counts this boot nor enters Recovery by itself.
+boot_fat_check() {
+    mkdir -p /run/onekvm-boot-fat
+    case "$(bytes_hex /dev/mmcblk1p1 65 1)" in
+        *[13579bdf]) ;;
+        *) return 0 ;;
+    esac
+    rc=0
+    fsck.fat -a -w /dev/mmcblk1p1 >/run/onekvm-boot-fat/fsck.log 2>&1 || rc=$?
+    case "$rc" in
+        0|1) echo 'OneKVM PicoKVM: boot partition was not cleanly unmounted; repaired' ;;
+        *)
+            echo failed >/run/onekvm-boot-fat/status
+            echo "OneKVM PicoKVM: boot partition check failed ($rc)" ;;
+    esac
+}
+
+# The shared Recovery hook is an initramfs-framework module: it expects the
+# framework's console messages and fatal().
+msg() { echo "$@"; }
+info() { echo "$@"; }
+fatal() { echo "$@"; exit 1; }
+
+# Recovery screen text; $1 holds the IPv4 addresses, one per line.
+recovery_text() {
+    echo 'Recovery mode'
+    if [ -n "$1" ]; then
+        for address in $1; do echo "https://$address/"; done
+    else
+        echo 'Waiting for an IP address'
+    fi
+    echo
+    echo 'USB: the whole SD card is a drive. Write the OneKVM PicoKVM image to it, then restart.'
+}
+
+# Called by the hook once Recovery is chosen, and with its console banner
+# whenever the addresses change.
+picokvm_recovery_enter() {
+    [ -n "$splash" ] || return 0
+    onekvm-boot-splash finish || :
+    onekvm-boot-splash --message "$(recovery_text '')" recovery || :
+}
+
+picokvm_recovery_addresses() {
+    [ -n "$splash" ] || return 0
+    onekvm-boot-splash --message \
+        "$(recovery_text "$(printf '%s\n' "$1" | sed -n 's|^ *https://\([0-9.]*\)/$|\1|p')")" \
+        recovery || :
+}
+
+# For about a second after the USB PHY starts it tells a computer from a
+# charger, and a gadget bound meanwhile makes it settle on "charger" and switch
+# the port off. Wait for its answer; without a cable, give up after 5 s.
+picokvm_recovery_usb_ready() {
+    tries=0
+    until grep -qsE '^(SDP|CDP|DCP)=1$' /sys/class/extcon/extcon*/state; do
+        tries=$((tries + 1))
+        if [ "$tries" -gt 50 ]; then
+            echo 'OneKVM PicoKVM: no USB host detected; starting the Recovery USB gadget anyway'
+            return 0
+        fi
+        usleep 100000
+    done
+}
+
+# Explicit requests, the boot counter and factory reset run before any SD
+# partition is mounted. A hook failure ends only its subshell, so normal boot
+# continues. In Recovery the subshell never returns; the traps let BusyBox
+# reboot/poweroff, which signal PID 1, act from its console.
+recovery_check() {
+    [ -r /init.d/20-recovery ] || return 0
+    trap 'sync; reboot -f' TERM
+    trap 'sync; poweroff -f' USR2
+    trap 'sync; halt -f' USR1
+    (
+        bootparam_onekvm_recovery=
+        for argument in $(cat /proc/cmdline); do
+            case "$argument" in
+                onekvm_recovery=*|onekvm.recovery=*) bootparam_onekvm_recovery=${argument#*=} ;;
+            esac
+        done
+        . /init.d/20-recovery
+        recovery_board_enter() { picokvm_recovery_enter; }
+        recovery_board_addresses() { picokvm_recovery_addresses "$1"; }
+        recovery_board_usb_ready() { picokvm_recovery_usb_ready; }
+        ONEKVM_RECOVERY_USB_PRODUCT='OneKVM PicoKVM Recovery'
+        recovery_run
+    ) </dev/console &
+    wait $! || echo 'OneKVM PicoKVM: Recovery check failed; continuing normal boot'
+    trap - TERM USR1 USR2
+}
+
 # U-Boot left its boot screen on the panel; the bar continues from there. The
 # animator keeps it moving, survives switch_root and stops when the screen
 # service runs `finish`. Display errors never stop boot.
@@ -89,6 +185,14 @@ root=/dev/mmcblk1p2
 [ "$slot" = B ] && root=/dev/mmcblk1p3
 wait_for "$root" 100 || fail "slot $slot root $root not found"
 ab_layout || fail 'SD card is not the OneKVM PicoKVM A/B layout'
+boot_fat_check
+# Recovery checks all four partitions: a new card gets userdata first. The
+# tools come from the slot root, which is released again before Recovery.
+if [ ! -e /sys/class/block/mmcblk1p4 ] && mount -t squashfs -o ro "$root" /rofs; then
+    prepare_userdata || echo 'OneKVM PicoKVM: cannot create userdata partition'
+    umount /rofs || fail 'cannot release the slot root'
+fi
+recovery_check
 mount -t squashfs -o ro "$root" /rofs || fail "slot $slot root mount failed"
 # userdata (mmcblk1p4) holds the writable layer, /data and /mnt/storage.
 if ! mount_userdata; then
