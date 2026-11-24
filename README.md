@@ -10,7 +10,7 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 | Package | Files | Content |
 | --- | --- | --- |
 | `onekvm-picokvm-init` | `init` | Initramfs `/init`: continues the U-Boot boot screen and keeps its bar moving, runs the OneKVM Recovery check, mounts the root of the slot U-Boot loaded and starts systemd |
-| `onekvm-boot-splash` | `boot-splash/` | Boot screen, boot bar and its animator on the panel, for the initramfs, the root system and the screen service; the Recovery screen |
+| `onekvm-boot-splash` | `boot-splash/` | Boot screen, boot bar and its animator on the panel, for the initramfs, the root system and the screen service; the Recovery and installing screens |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | Units that advance the boot bar while the root system starts |
 | `onekvm-machine-picokvm` | `machine`, `machine.json`, `picokvm-prepare-storage`, `boot.mount`, `systemd/`, `picokvm-clear-boot-retry` | Machine identity; the initramfs runs `picokvm-prepare-storage` to create userdata on a new card and format it; `/boot`; clears the Recovery boot counter after a good boot |
 
@@ -22,7 +22,7 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 | --- | --- |
 | OneKVM U-Boot (`onekvm-picokvm-uboot`) | Draws the boot screen with an empty bar, fills 2% once the slot's boot image is read and 4% before Linux starts. Marks the panel node `onekvm,boot-logo` and sets `rauc.slot` to the slot it loaded |
 | Linux `fb_st7789v` | Keeps the U-Boot screen: no panel reset, no empty first frame |
-| Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; repairs a boot partition left dirty by a power cut, runs [Recovery](#recovery); mounts root A (`mmcblk1p2`) or root B (`mmcblk1p3`) read-only as SquashFS below an overlay whose upper is on userdata (`mmcblk1p4`), marks `storage` and runs `switch_root` |
+| Initramfs `init` | Draws the boot screen at `initramfs` and starts `onekvm-boot-splash animate`; repairs a boot partition left dirty by a power cut, installs the root slots from a newly written card, runs [Recovery](#recovery); mounts root A (`mmcblk1p2`) or root B (`mmcblk1p3`) read-only as SquashFS below an overlay whose upper is on userdata (`mmcblk1p4`), marks `storage` and runs `switch_root` |
 | `onekvm-boot-progress-*.service` | Mark `early`, `sysinit` and `basic` |
 | Screen service | Marks `screen`, runs `onekvm-boot-splash finish` and draws its first frame |
 
@@ -32,7 +32,7 @@ the serial console and restarts after 10 s.
 
 ## SD card
 
-`build-sd.py` writes the boot loader, both slots and an MBR; in 512-byte
+`build-sd.py` composes an install image for the card below; in 512-byte
 sectors:
 
 | Sector | Content |
@@ -42,11 +42,22 @@ sectors:
 | 16384 | `u-boot.img` |
 | 32768 | p1, FAT32, 128 MiB: `boot-a.itb`, `boot-b.itb`, `boot-slot` and `recovery.zip` |
 | 294912 | p2, root A, 256 MiB SquashFS |
-| 819200 | p3, root B, 256 MiB SquashFS, the same root |
+| 819200 | p3, root B, 256 MiB SquashFS |
 | 1343488 | p4, userdata up to the end of the card |
 
-The image ends where userdata starts. On the first boot of a new card the
-initramfs adds p4 to the partition table and formats it as ext4.
+As on the NanoKVM Go, the image holds only the MBR, the loaders and the used
+part of the FAT, about 90 MiB: p1 carries `boot-a.itb`, `boot-slot`,
+`recovery.zip`, `onekvm/install-b` and, last, the root image
+`onekvm/root.squashfs`. Writing it leaves both root slots and userdata
+untouched. The first boot from slot A shows the installing screen, writes the
+root image to p2 and p3, reads both back from the card and deletes the file;
+slot A does not boot until this succeeds, and a failed install restarts after
+the Recovery check has counted the boot. It then copies `boot-a.itb` to
+`boot-b.itb`, reads it back and deletes `onekvm/install-b`; if that fails,
+slot A boots without a fallback slot and the copy runs again at the next boot.
+Next, on a new card, the initramfs adds p4 to the partition table and formats
+it as ext4. The root image must fit on the FAT next to the boot files, about
+115 MiB.
 
 ## Storage
 

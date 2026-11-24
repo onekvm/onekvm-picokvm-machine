@@ -642,7 +642,7 @@ int main(int argc, char **argv)
 {
     uint16_t frame[WIDTH * HEIGHT];
     const char *preview = NULL, *device = "/dev/fb0", *message = NULL;
-    int progress = 0, bar_only = 0, recovery = 0;
+    int progress = 0, bar_only = 0, text_screen = 0;
 
     while (argc >= 3) {
         if (!strcmp(argv[1], "--output"))
@@ -666,17 +666,22 @@ int main(int argc, char **argv)
         (progress = parse_percent(argv[2])) >= 0) {
         bar_only = 1;
     } else if (argc == 2 && !strcmp(argv[1], "recovery")) {
-        recovery = 1;
+        text_screen = 1;
+    } else if (argc == 2 && !strcmp(argv[1], "message") && message && *message) {
+        /* The Recovery layout with other text, e.g. while the system installs. */
+        text_screen = 1;
     } else if (!(argc == 2 && !strcmp(argv[1], "boot"))) {
         fprintf(stderr, "Usage: onekvm-boot-splash [--progress PERCENT|CHECKPOINT] "
                 "[--output FILE.ppm | --framebuffer /dev/fb0] boot\n"
                 "       onekvm-boot-splash [--message TEXT] "
                 "[--output FILE.ppm | --framebuffer /dev/fb0] recovery\n"
+                "       onekvm-boot-splash --message TEXT "
+                "[--output FILE.ppm | --framebuffer /dev/fb0] message\n"
                 "       onekvm-boot-splash [--framebuffer /dev/fb0] {progress PERCENT|CHECKPOINT | animate}\n"
                 "       onekvm-boot-splash finish\n");
         return 2;
     }
-    if (recovery)
+    if (text_screen)
         render_recovery(frame, message);
     else if (!bar_only)
         render(frame, (unsigned)progress);

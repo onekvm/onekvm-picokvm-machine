@@ -166,6 +166,13 @@ static void check_boot_progress(size_t stride)
         assert(splash_cli_main(2, missing) == 2);
         char *install[] = { "splash", "install", "1", NULL };
         assert(splash_cli_main(3, install) == 2);
+        /* A message screen needs its text. */
+        char *blank[] = { "splash", "--output", "/dev/null", "message", NULL };
+        assert(splash_cli_main(4, blank) == 2);
+        char *empty[] = { "splash", "--message", "", "--output", "/dev/null", "message", NULL };
+        assert(splash_cli_main(6, empty) == 2);
+        char *text[] = { "splash", "--message", "Installing", "--output", "/dev/null", "message", NULL };
+        assert(splash_cli_main(6, text) == 0);
     }
     free(pixels);
     free(expected);

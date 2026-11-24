@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -255,14 +256,16 @@ class Recovery(unittest.TestCase):
         order = [
             "ab_layout || fail",
             "boot_fat_check",
-            "if [ ! -e /sys/class/block/mmcblk1p4 ] && mount -t squashfs",
+            "first_boot_install || installed=",
+            'if [ -n "$installed" ] && [ ! -e /sys/class/block/mmcblk1p4 ] &&',
             "recovery_check",
+            '[ -n "$installed" ] || fail',
             'mount -t squashfs -o ro "$root" /rofs',
         ]
         positions = [self.index(text) for text in order]
         self.assertEqual(positions, sorted(positions))
         # The new userdata partition is made with the slot root released again.
-        create = self.index("if [ ! -e /sys/class/block/mmcblk1p4 ]")
+        create = self.index('if [ -n "$installed" ] && [ ! -e /sys/class/block/mmcblk1p4 ]')
         self.assertIn("umount /rofs || fail 'cannot release the slot root'",
                       [line.strip() for line in init_lines()[create:create + 4]])
 
@@ -354,6 +357,111 @@ picokvm_recovery_addresses '  https://10.0.0.5/'
         _, calls, status = self.fat_check(0x01, fsck_rc=4)
         self.assertEqual(len(calls), 1)
         self.assertEqual(status, "failed")
+
+
+def squashfs(size=8192, used=5000, magic=b"hsqs"):
+    data = bytearray(range(256)) * (size // 256) + bytearray(size % 256)
+    data[0:4] = magic
+    struct.pack_into("<Q", data, 40, used)
+    return bytes(data)
+
+
+@unittest.skipUnless(shutil.which("busybox"), "needs BusyBox, as in the initramfs")
+class FirstBootInstall(unittest.TestCase):
+    """The root image on the FAT becomes both slots before slot A boots."""
+
+    def install(self, root=None, slot="A", marker=True, broken_slot=False, splash="1"):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            fat = temp / "fat"
+            (fat / "onekvm").mkdir(parents=True)
+            (fat / "boot-a.itb").write_bytes(b"fit" * 1000)
+            if root is not None:
+                (fat / "onekvm" / "root.squashfs").write_bytes(root)
+            if marker:
+                (fat / "onekvm" / "install-b").write_text("copy\n")
+            for n in (2, 3):
+                (temp / f"p{n}").write_bytes(b"\xff" * 8192)
+            if broken_slot:
+                (temp / "p3").unlink()
+                (temp / "p3").mkdir()
+            tools = temp / "bin"
+            tools.mkdir()
+            busybox = shutil.which("busybox")
+            for applet in ("hexdump", "dd", "sha256sum", "stat", "rm", "cp", "mv", "cat", "mkdir",
+                           "printf", "tr"):
+                os.symlink(busybox, tools / applet)
+            for name in ("mount", "umount", "sync", "onekvm-boot-splash"):
+                # One line per call: the install message has line breaks.
+                (tools / name).write_text(f'#!{busybox} sh\n'
+                                          f'printf "%s\\n" "{name} $(printf %s "$*" | tr "\\n" "~")" '
+                                          f'>>{temp}/calls\n')
+                (tools / name).chmod(0o755)
+            functions = [function(name) for name in ("bytes_hex", "squashfs_bytes", "install_roots",
+                                                     "install_slot_b", "first_boot_install")]
+            script = (f"install_fat={fat}\n"
+                      "root_file=$install_fat/onekvm/root.squashfs\n"
+                      "install_marker=$install_fat/onekvm/install-b\n"
+                      + "\n".join(functions)
+                      + f"\nslot={slot}\nsplash={splash}\nfirst_boot_install\nrc=$?\nwait\necho rc=$rc\n")
+            script = (script.replace("/dev/mmcblk1p$part", f"{temp}/p$part")
+                      .replace("/proc/sys/vm/drop_caches", f"{temp}/drop"))
+            out = subprocess.run([busybox, "sh", "-c", script], env={"PATH": str(tools)},
+                                 capture_output=True, text=True, check=True).stdout
+            calls = (temp / "calls").read_text().splitlines() if (temp / "calls").exists() else []
+            slots = [(temp / f"p{n}").read_bytes() if (temp / f"p{n}").is_file() else None
+                     for n in (2, 3)]
+            files = sorted(str(path.relative_to(fat)) for path in fat.rglob("*") if path.is_file())
+            boot_b = (fat / "boot-b.itb").read_bytes() if (fat / "boot-b.itb").exists() else None
+            return int(out.split("rc=")[-1]), slots, files, boot_b, calls
+
+    def test_the_root_image_becomes_both_slots_and_slot_b_gets_the_fit(self):
+        root = squashfs()
+        rc, slots, files, boot_b, calls = self.install(root)
+        self.assertEqual(rc, 0)
+        self.assertEqual(slots, [root, root])
+        self.assertEqual(files, ["boot-a.itb", "boot-b.itb"])
+        self.assertEqual(boot_b, b"fit" * 1000)
+        splash = [call for call in calls if call.startswith("onekvm-boot-splash")]
+        self.assertEqual(splash[0], "onekvm-boot-splash finish")
+        self.assertEqual(splash[1], "onekvm-boot-splash --message "
+                         "Installing OneKVM~~Do not disconnect power. message")
+        self.assertEqual(splash[2:], ["onekvm-boot-splash --progress initramfs boot",
+                                      "onekvm-boot-splash animate"])
+        self.assertEqual(calls[-3], "umount " + calls[0].split()[-1])
+
+    def test_a_failed_write_keeps_the_root_image_for_the_next_boot(self):
+        rc, _, files, boot_b, _ = self.install(squashfs(), broken_slot=True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(files, ["boot-a.itb", "onekvm/install-b", "onekvm/root.squashfs"])
+        self.assertIsNone(boot_b)
+
+    def test_bad_root_images_are_not_written(self):
+        for root in (squashfs(magic=b"sqsh"), squashfs(size=5000, used=4000),
+                     squashfs(used=9000), squashfs(used=0)):
+            rc, slots, files, _, _ = self.install(root)
+            self.assertEqual(rc, 1)
+            self.assertEqual(slots, [b"\xff" * 8192] * 2)
+            self.assertIn("onekvm/root.squashfs", files)
+
+    def test_an_installed_root_still_gets_slot_b(self):
+        rc, slots, files, boot_b, _ = self.install(None)
+        self.assertEqual(rc, 0)
+        self.assertEqual(slots, [b"\xff" * 8192] * 2)
+        self.assertEqual(files, ["boot-a.itb", "boot-b.itb"])
+        self.assertEqual(boot_b, b"fit" * 1000)
+
+    def test_an_installed_card_boots_without_the_install_screen(self):
+        rc, _, files, _, calls = self.install(None, marker=False)
+        self.assertEqual(rc, 0)
+        self.assertEqual(files, ["boot-a.itb"])
+        self.assertEqual([call.split()[0] for call in calls], ["mount", "umount"])
+
+    def test_only_slot_a_installs(self):
+        rc, slots, files, _, calls = self.install(squashfs(), slot="B")
+        self.assertEqual(rc, 0)
+        self.assertEqual(slots, [b"\xff" * 8192] * 2)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

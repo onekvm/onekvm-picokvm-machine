@@ -10,7 +10,7 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | 软件包 | 文件 | 内容 |
 | --- | --- | --- |
 | `onekvm-picokvm-init` | `init` | initramfs `/init`：接着 U-Boot 的启动画面推进进度条，执行 OneKVM Recovery 检查，挂载 U-Boot 所选槽位的根分区并启动 systemd |
-| `onekvm-boot-splash` | `boot-splash/` | 屏幕上的启动画面、进度条及其动画，供 initramfs、根系统和屏幕服务使用；Recovery 画面 |
+| `onekvm-boot-splash` | `boot-splash/` | 屏幕上的启动画面、进度条及其动画，供 initramfs、根系统和屏幕服务使用；Recovery 和安装画面 |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | 根系统启动过程中推进进度条的单元 |
 | `onekvm-machine-picokvm` | `machine`、`machine.json`、`picokvm-prepare-storage`、`boot.mount`、`systemd/`、`picokvm-clear-boot-retry` | 机型标识；新卡上 initramfs 用 `picokvm-prepare-storage` 创建并格式化 userdata；`/boot`；正常启动后清零 Recovery 启动计数 |
 
@@ -22,7 +22,7 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | --- | --- |
 | OneKVM U-Boot（`onekvm-picokvm-uboot`） | 画出带空进度条的启动画面，读完槽位启动镜像填到 2%，启动 Linux 前填到 4%；给屏幕节点加 `onekvm,boot-logo`，并把 `rauc.slot` 设为所加载的槽位 |
 | Linux `fb_st7789v` | 保留 U-Boot 的画面：不复位屏幕，不发送空白首帧 |
-| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；修复断电留下脏标记的启动分区，执行 [Recovery](#recovery)；以 SquashFS 只读挂载 A 槽根（`mmcblk1p2`）或 B 槽根（`mmcblk1p3`），上面叠加 upper 在 userdata（`mmcblk1p4`）上的 overlay，标记 `storage` 后 `switch_root` |
+| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；修复断电留下脏标记的启动分区，新写的卡先安装根槽，执行 [Recovery](#recovery)；以 SquashFS 只读挂载 A 槽根（`mmcblk1p2`）或 B 槽根（`mmcblk1p3`），上面叠加 upper 在 userdata（`mmcblk1p4`）上的 overlay，标记 `storage` 后 `switch_root` |
 | `onekvm-boot-progress-*.service` | 依次标记 `early`、`sysinit`、`basic` |
 | 屏幕服务 | 标记 `screen`，运行 `onekvm-boot-splash finish` 后画出第一帧 |
 
@@ -31,7 +31,7 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 
 ## SD 卡
 
-`build-sd.py` 写入引导程序、两个槽和 MBR，单位为 512 字节扇区：
+`build-sd.py` 为下面的卡布局生成安装镜像，单位为 512 字节扇区：
 
 | 扇区 | 内容 |
 | --- | --- |
@@ -40,10 +40,16 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | 16384 | `u-boot.img` |
 | 32768 | p1，FAT32，128 MiB：`boot-a.itb`、`boot-b.itb`、`boot-slot` 和 `recovery.zip` |
 | 294912 | p2，A 槽根，256 MiB SquashFS |
-| 819200 | p3，B 槽根，256 MiB SquashFS，与 A 槽相同 |
+| 819200 | p3，B 槽根，256 MiB SquashFS |
 | 1343488 | p4，userdata，直到卡末尾 |
 
-镜像在 userdata 起点结束。新卡首次启动时，initramfs 把 p4 加进分区表并格式化为 ext4。
+与 NanoKVM Go 相同，镜像只含 MBR、引导程序和 FAT 已用部分，约 90 MiB：p1 中有
+`boot-a.itb`、`boot-slot`、`recovery.zip`、`onekvm/install-b`，最后是根镜像
+`onekvm/root.squashfs`。写入镜像不碰两个根槽和 userdata。从 A 槽首次启动时显示安装画面，
+把根镜像写入 p2 和 p3，从卡上读回校验后删除该文件；成功前 A 槽不启动，安装失败时先经
+Recovery 检查计数再重启。随后把 `boot-a.itb` 复制为 `boot-b.itb`，读回校验后删除
+`onekvm/install-b`；失败时 A 槽照常启动但没有回退槽，下次启动再复制。之后新卡由 initramfs
+把 p4 加进分区表并格式化为 ext4。根镜像必须能和启动文件一起放进 FAT，约 115 MiB。
 
 ## 存储
 
