@@ -42,7 +42,7 @@ package checks, but no PicoKVM host controller is enabled. Capture,
 ISP/VEPU/KMPP, RGA, crypto, panel, touch and DMA/CMA implementations remain.
 
 Remove these exact assignments from the read-only distro file
-`meta-onekvm-picokvm/recipes-kernel/linux/linux-rv1106/onekvm-picokvm-nfs.cfg`:
+`meta-luckfox/meta-picokvm/recipes-kernel/linux/linux-rv1106/onekvm-picokvm-nfs.cfg`:
 
 | Current line | Assignment |
 | --- | --- |

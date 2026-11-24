@@ -3,7 +3,7 @@
 [English](README.md) | 简体中文
 
 Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro`
-（`meta-onekvm-picokvm`，配方 `onekvm-machine-picokvm`）构建。
+（`meta-luckfox/meta-picokvm`，配方 `onekvm-machine-picokvm`）构建。
 
 ## 软件包
 

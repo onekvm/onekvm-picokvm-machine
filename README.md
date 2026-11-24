@@ -3,7 +3,7 @@
 English | [简体中文](README.zh-CN.md)
 
 Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
-`onekvm-distro` (`meta-onekvm-picokvm`, recipe `onekvm-machine-picokvm`).
+`onekvm-distro` (`meta-luckfox/meta-picokvm`, recipe `onekvm-machine-picokvm`).
 
 ## Packages
 
