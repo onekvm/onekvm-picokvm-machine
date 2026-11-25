@@ -12,7 +12,7 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | `onekvm-picokvm-init` | `init` | initramfs `/init`：接着 U-Boot 的启动画面推进进度条，执行 OneKVM Recovery 检查，挂载 U-Boot 所选槽位的根分区并启动 systemd |
 | `onekvm-boot-splash` | `boot-splash/` | 屏幕上的启动画面、进度条及其动画，供 initramfs、根系统和屏幕服务使用；Recovery 和安装画面 |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | 根系统启动过程中推进进度条的单元 |
-| `onekvm-machine-picokvm` | `machine`、`machine.json`、`picokvm-prepare-storage`、`boot.mount`、`systemd/`、`picokvm-clear-boot-retry` | 机型标识；新卡上 initramfs 用 `picokvm-prepare-storage` 创建并格式化 userdata；`/boot`；正常启动后清零 Recovery 启动计数 |
+| `onekvm-machine-picokvm` | `machine`、`machine.json`、`edid/`、`picokvm-prepare-storage`、`boot.mount`、`systemd/`、`picokvm-clear-boot-retry` | 机型标识；新卡上 initramfs 用 `picokvm-prepare-storage` 创建并格式化 userdata；`/boot`；正常启动后清零 Recovery 启动计数 |
 
 `build-sd.py` 为 `onekvm-picokvm-sd` 配方生成 SD 镜像。
 
@@ -99,6 +99,19 @@ p1 上有 `recovery.zip` 时，还在以太网上提供 Recovery 网页（80、4
 `onekvm-u-boot/board/luckfox/picokvm/logo.h`。OE 构建和设备都不需要 Pillow 或字体。
 
 开发机上可用 `--output FILE.ppm` 渲染启动画面。
+
+## EDID 预设
+
+`onekvm-machine-picokvm` 把 `edid/*.edid.bin` 安装到
+`/usr/share/onekvm/edid/presets/`，与所有机型共用的 `factory.edid.bin`、
+`1080p60.edid.bin`（`onekvm-distro` 的 `onekvm-machine-files.inc`）放在一起。
+60 Hz 预设从 640×480 到 1920×1080，分 1:1、5:4、4:3、3:2、16:10、16:9、17:9、
+21:9 和 32:9 几组，只收两种采集桥片都能接收的模式：TC358743 支持 640×350 起、
+最高 165 MHz，四条 CSI 通道不够 1080p90，编码器最大 1920×1080。每个预设使用
+独立的 PnP 产品号，Windows 不会沿用为其他预设缓存的 EDID。
+
+`python3 tools/generate-edid.py` 可重新生成 `edid/`。`tools/edid_modes.py`
+与 NanoKVM、NanoKVM Pro 的机型仓库共用，各份需保持一致。
 
 ## 测试
 
