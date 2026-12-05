@@ -12,9 +12,10 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | `onekvm-picokvm-init` | `init` | initramfs `/init`：接着 U-Boot 的启动画面推进进度条，执行 OneKVM Recovery 检查，挂载 U-Boot 所选槽位的根分区并启动 systemd |
 | `onekvm-boot-splash` | `boot-splash/` | 屏幕上的启动画面、进度条及其动画，供 initramfs、根系统和屏幕服务使用；Recovery 和安装画面 |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | 根系统启动过程中推进进度条的单元 |
-| `onekvm-machine-picokvm` | `machine`、`machine.json`、`edid/`、`picokvm-prepare-storage`、`boot.mount`、`systemd/`、`picokvm-clear-boot-retry` | 机型标识；新卡上 initramfs 用 `picokvm-prepare-storage` 创建并格式化 userdata；`/boot`；正常启动后清零 Recovery 启动计数 |
+| `onekvm-machine-picokvm` | `machine`、`machine.json`、`edid/`、`picokvm-prepare-storage`、`boot.mount` | 机型标识和在线更新仓库；initramfs 用 `picokvm-prepare-storage` 补全新写入卡的 A/B 布局，并创建、格式化 userdata；`/boot` |
 
-`build-sd.py` 为 `onekvm-picokvm-sd` 配方生成 SD 镜像。
+SD 镜像由 `onekvm-system-lifecycle` 的共用生成器（`storage/build-image.py`，profile
+`picokvm-sd`）生成；同一仓库的 `onekvm-boot-success` 包在正常启动后清零 Recovery 启动计数。
 
 ## 启动
 
@@ -22,7 +23,7 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | --- | --- |
 | OneKVM U-Boot（`onekvm-picokvm-uboot`） | 画出带空进度条的启动画面，读完槽位启动镜像填到 2%，启动 Linux 前填到 4%；给屏幕节点加 `onekvm,boot-logo`，并把 `rauc.slot` 设为所加载的槽位 |
 | Linux `fb_st7789v` | 保留 U-Boot 的画面：不复位屏幕，不发送空白首帧 |
-| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；修复断电留下脏标记的启动分区，新写的卡先安装根槽，执行 [Recovery](#recovery)；以 SquashFS 只读挂载 A 槽根（`mmcblk1p2`）或 B 槽根（`mmcblk1p3`），上面叠加 upper 在 userdata（`mmcblk1p4`）上的 overlay，标记 `storage` 后 `switch_root` |
+| initramfs `init` | 以 `initramfs` 进度画出启动画面并启动 `onekvm-boot-splash animate`；修复断电留下脏标记的启动分区，补全新写入卡的 A/B 布局，执行 [Recovery](#recovery)；以 SquashFS 只读挂载 A 槽根（`mmcblk1p2`）或 B 槽根（`mmcblk1p3`），上面叠加 upper 在 userdata（`mmcblk1p4`）上的 overlay，标记 `storage` 后 `switch_root` |
 | `onekvm-boot-progress-*.service` | 依次标记 `early`、`sysinit`、`basic` |
 | 屏幕服务 | 标记 `screen`，运行 `onekvm-boot-splash finish` 后画出第一帧 |
 
@@ -31,11 +32,11 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 
 ## SD 卡
 
-`build-sd.py` 为下面的卡布局生成安装镜像，单位为 512 字节扇区：
+卡布局，单位为 512 字节扇区（`storage-layout.sh` 的 `picokvm-sd`）：
 
 | 扇区 | 内容 |
 | --- | --- |
-| 0 | MBR |
+| 0 | MBR，磁盘 ID `4b504b4f` |
 | 64 | `idbloader.img`：RV1106 DDR 初始化程序和 SPL |
 | 16384 | `u-boot.img` |
 | 32768 | p1，FAT32，128 MiB：`boot-a.itb`、`boot-b.itb`、`boot-slot` 和 `recovery.zip` |
@@ -43,13 +44,20 @@ Luckfox PicoKVM（Rockchip RV1106，ARMv7）的机型文件，由 `onekvm-distro
 | 819200 | p3，B 槽根，256 MiB SquashFS |
 | 1343488 | p4，userdata，直到卡末尾 |
 
-与 NanoKVM Go 相同，镜像只含 MBR、引导程序和 FAT 已用部分，约 90 MiB：p1 中有
-`boot-a.itb`、`boot-slot`、`recovery.zip`、`onekvm/install-b`，最后是根镜像
-`onekvm/root.squashfs`。写入镜像不碰两个根槽和 userdata。从 A 槽首次启动时显示安装画面，
-把根镜像写入 p2 和 p3，从卡上读回校验后删除该文件；成功前 A 槽不启动，安装失败时先经
-Recovery 检查计数再重启。随后把 `boot-a.itb` 复制为 `boot-b.itb`，读回校验后删除
-`onekvm/install-b`；失败时 A 槽照常启动但没有回退槽，下次启动再复制。之后新卡由 initramfs
-把 p4 加进分区表并格式化为 ext4。根镜像必须能和启动文件一起放进 FAT，约 115 MiB。
+SD 镜像含 MBR、引导程序、FAT 已用部分（`boot-a.itb`、`boot-slot`、`recovery.zip`、
+`onekvm/install-b`）和位于最终偏移的 A 槽根，p2 只有根镜像那么大；末尾是 OneKVM 元数据尾部
+（profile 5）。从 A 槽首次启动时显示安装画面，并从 A 槽根运行 `picokvm-prepare-storage`：
+一次写分区表把 p2 扩到槽位大小并加上 p3、p4，不搬动数据；再把 A 槽根复制到 p3，从卡上读回
+两份校验。随后 initramfs 把 `boot-a.itb` 复制为 `boot-b.itb`，读回校验后删除
+`onekvm/install-b`。安装中断时下次启动继续；完成前 A 槽照常启动，但没有回退槽。新卡的 p4
+格式化为 ext4。
+
+## A/B 更新
+
+RAUC 把签名的 `.fwup` 包（`onekvm-picokvm-bundle`）写入未运行的槽位，并把其中的 FIT 作为
+`boot-a.itb` 或 `boot-b.itb` 放到 p1。U-Boot 以试运行方式启动新槽：`boot-trial/tries`
+记录剩余次数，减到 0 时 U-Boot 改回另一个槽。`onekvm.service` 运行后，槽位健康检查把新槽
+标记为正常。网页从 `onekvm/onekvm-release-picokvm` 检查在线更新。Recovery 也能安装同样的包。
 
 ## 存储
 
@@ -81,7 +89,7 @@ PicoKVM 没有 Linux 能读取的按键，因此没有按键入口。Recovery �
 串口控制台为 `ttyS0`。gadget 要等 USB PHY 区分完电脑与充电器后才绑定（没有线缆时最多等
 5 秒）：检测期间绑定会让 PHY 把电脑当作充电器并关闭端口。
 p1 上有 `recovery.zip` 时，还在以太网上提供 Recovery 网页（80、443 端口），可重置网页用户、
-恢复出厂设置和重启；PicoKVM 没有固件更新包，网页不提供固件上传。屏幕显示 Recovery 地址
+恢复出厂设置、用 `.fwup` 更新固件（写入未运行的槽位）和重启。屏幕显示 Recovery 地址
 和写卡方法。恢复出厂设置把 userdata 格式化为 ext4。
 
 每次启动前，启动分区的脏标记（字节 0x41 的 bit 0，读写挂载时断电留下）置位时用
@@ -119,4 +127,4 @@ p1 上有 `recovery.zip` 时，还在以太网上提供 Recovery 网页（80、4
 make test
 ```
 
-检查帧缓冲格式、版式、进度条更新和动画、SD 布局、initramfs 的槽位选择与布局检查、userdata 创建以及各检查点的顺序。
+检查帧缓冲格式、版式、进度条更新和动画、initramfs 的槽位选择与布局检查、首次启动安装、userdata 创建以及各检查点的顺序。
