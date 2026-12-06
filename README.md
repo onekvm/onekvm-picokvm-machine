@@ -11,7 +11,7 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 | --- | --- | --- |
 | `onekvm-picokvm-init` | `init` | Initramfs `/init`: continues the U-Boot boot screen and keeps its bar moving, runs the OneKVM Recovery check, mounts the root of the slot U-Boot loaded and starts systemd |
 | `onekvm-boot-splash` | `boot-splash/` | Boot screen, boot bar and its animator on the panel, for the initramfs, the root system and the screen service; the Recovery and installing screens |
-| `onekvm-boot-progress` | `boot-splash/systemd/` | Units that advance the boot bar while the root system starts |
+| `onekvm-boot-progress` | onekvm-system-lifecycle | Units that advance the boot bar while the root system starts |
 | `onekvm-machine-picokvm` | `machine`, `machine.json`, `edid/`, `picokvm-prepare-storage`, `boot.mount` | Machine identity and online update repository; the initramfs runs `picokvm-prepare-storage` to complete the A/B layout of a newly written card and to create and format userdata; `/boot` |
 
 The SD image comes from the shared builder in `onekvm-system-lifecycle`
@@ -123,10 +123,15 @@ checkpoints the animator moves the bar toward the next one and slows down
 when a step takes longer than usual.
 
 `boot-splash/generate-assets.py` (Pillow, DejaVu Sans) regenerates the
-checked-in `assets.h` from `logo.png`. With `--uboot-header PATH` it also
+checked-in `assets.h` from the onekvm-system-lifecycle logo. With
+`--uboot-header PATH` it also
 writes the full boot screen for U-Boot as
 `onekvm-u-boot/board/luckfox/picokvm/logo.h`. OE and the device need neither
 Pillow nor fonts.
+
+For worktrees outside the standard workspace, set `ONEKVM_BOOT_SPLASH_DIR`
+to the lifecycle checkout's `boot-splash/` directory for generation and host
+tests.
 
 `--output FILE.ppm` renders the boot screen on the development host.
 

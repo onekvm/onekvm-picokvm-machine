@@ -9,7 +9,6 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).parents[1]
-UNITS = ROOT / "boot-splash" / "systemd"
 
 
 def init_lines():
@@ -209,24 +208,6 @@ class Checkpoints(unittest.TestCase):
         self.assertGreater(percents[0], 4)
         self.assertEqual(percents, sorted(set(percents)))
         self.assertEqual(percents[-1], 100)
-
-    def test_units_mark_root_checkpoints_without_holding_up_targets(self):
-        self.assertEqual(sorted(path.name for path in UNITS.iterdir()), [
-            "onekvm-boot-progress-basic.service",
-            "onekvm-boot-progress-early.service",
-            "onekvm-boot-progress-sysinit.service",
-        ])
-        for stage in ("early", "sysinit", "basic"):
-            lines = (UNITS / f"onekvm-boot-progress-{stage}.service").read_text().splitlines()
-            self.assertIn(f"ExecStart=-/usr/sbin/onekvm-boot-splash progress {stage}", lines)
-            self.assertIn("Before=onekvm-device-screen-display.service", lines)
-            self.assertIn("DefaultDependencies=no", lines)
-            self.assertIn("RemainAfterExit=yes", lines)
-            self.assertFalse([line for line in lines if re.match(r"Before=.*\.target", line)])
-        self.assertIn("After=sysinit.target onekvm-boot-progress-early.service",
-                      (UNITS / "onekvm-boot-progress-sysinit.service").read_text().splitlines())
-        self.assertIn("After=basic.target onekvm-boot-progress-sysinit.service",
-                      (UNITS / "onekvm-boot-progress-basic.service").read_text().splitlines())
 
 
 @unittest.skipUnless(shutil.which("busybox"), "needs BusyBox, as in the initramfs")
