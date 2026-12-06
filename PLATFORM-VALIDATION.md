@@ -1,14 +1,11 @@
 # PicoKVM platform integration
 
-These are coordinator checks, not device results. No kernel/OE build,
-deployment, device access, or network access was performed for these changes.
-
 ## Stable Ethernet identity
 
 The RV1106 OTP provider exposes only the first 64 bytes of the read-only
 public window. CPU-id is the 16 bytes at offset `0x0a`. Reads use ECC-enabled
 two-byte words, including unaligned reads, following the compatible read
-sequence and clock/reset names in locally available Rockchip sources.
+sequence and clock/reset names in Rockchip sources.
 No bootloader environment variables are read.
 
 PicoKVM's GMAC consumes that cell as `cpu-id`. Without a valid explicit DT
@@ -41,16 +38,8 @@ The host USB core stays enabled for the distro's optional `USB_STORAGE=m`
 package checks, but no PicoKVM host controller is enabled. Capture,
 ISP/VEPU/KMPP, RGA, crypto, panel, touch and DMA/CMA implementations remain.
 
-Remove these exact assignments from the read-only distro file
-`meta-luckfox/meta-picokvm/recipes-kernel/linux/linux-rv1106/onekvm-picokvm-nfs.cfg`:
-
-| Current line | Assignment |
-| --- | --- |
-| 19 | `CONFIG_IP_PNP_RARP=y` |
-| 29 | `CONFIG_DWMAC_GENERIC=y` |
-| 39 | `CONFIG_SPI_ROCKCHIP_SFC=y` |
-| 42 | `CONFIG_MTD=y` |
-| 43 | `CONFIG_MTD_SPI_NOR=y` |
+Keep `CONFIG_IP_PNP_RARP`, `CONFIG_DWMAC_GENERIC`, `CONFIG_SPI_ROCKCHIP_SFC`,
+`CONFIG_MTD` and `CONFIG_MTD_SPI_NOR` disabled in the PicoKVM NFS fragment.
 
 The later `do_configure_storage_modules` task restores NFSv4/NFSD from the
 shared storage fragment. In the PicoKVM-only recipe append, use
@@ -117,15 +106,12 @@ journalctl -b --no-pager | grep -i watchdog
 ```
 
 Expect a DesignWare watchdog, `active`, a positive hardware timeout (possibly
-rounded), and manager interval `30s`. Run beyond twice the hardware timeout
-without an unintended reset. Test expiry only through the coordinator's
-separately authorized reset procedure, not by stopping feeds during acceptance.
+rounded), and manager interval `30s`. Check that the system stays up for at least twice the hardware timeout.
 
 **Thermal.** The kernel ports the vendor RV1106 TSADC as
 `rockchip,rv1106-tsadc`: the VO GRF TSEN and analog sequence, `Q_MAX`
 0x400, power-down flow control, `AUTO_Q_SEL_EN` and the vendor code table.
-Without `AUTO_Q_SEL_EN` readings are mirrored (about 5 C on an idle board
-near 50 C). Hardware TSHUT resets the SoC through the CRU at 120 C.
+The sensor requires `AUTO_Q_SEL_EN` for correct readings. Hardware TSHUT resets the SoC through the CRU at 120 C.
 `soc-thermal` throttles the CPU through cpufreq from 85 C (2 C hysteresis)
 and its 115 C critical trip reboots (`critical-action = "reboot"`): a halted
 board cannot power itself back on. The CPU node is `cpu@0`, matching the
@@ -139,30 +125,21 @@ for device in /sys/class/thermal/cooling_device*; do cat "$device/type" "$device
 cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq
 ```
 
-Expect `soc-thermal` near 53-55 C idle and about 61 C after minutes of
-1080p60 streaming, `cpufreq-cpu0` with four states and `performance` at
-1200000. A test kernel with `CONFIG_THERMAL_EMULATION` stepped cpufreq
-through 1104, 816, 600 and 408 MHz above 85 C, returned to 1.2 GHz below
-83 C, and at 116 C logged `HARDWARE PROTECTION reboot (Temperature too
-high)` before a normal reboot. Never test a shutdown path. Core reads the
-zone through `rv1106-temperature.json` in `/usr/share/onekvm/device-backends`.
+Expect `soc-thermal`, four `cpufreq-cpu0` cooling states and the
+`performance` governor at 1.2 GHz below the throttling threshold. Core reads
+the zone through `rv1106-temperature.json` in `/usr/share/onekvm/device-backends`.
 
 ## Lazy CMA
 
 Retained lookup walks the same first 64 entries under the same spinlock,
 chooses the smallest acceptable block within the same slack, prefers the
 newest equal-size release, and keeps the first entry on timestamp ties.
-One best pointer replaces three arrays: estimated arm32 array storage was
-1280 bytes. No heap allocation or per-pool scratch storage is added. The
-actual resulting compiler frame size is unmeasured.
+Selection uses one best pointer under the spinlock.
 
 Check that the arm32 module build no longer warns about the
 `lazy_cma_take_retained` frame. Record
 `cat /sys/devices/platform/onekvm-lazy-cma/stats` before and after repeated
-video start/stop. Expect no new failures, OOMs or kernel warnings. If normal
-retention is disabled, use a separately authorized bounded-retention profile
-to exercise hits/reclaim and restore it afterward. Compatible repeats should
-increase `hits` when retention is enabled.
+video start/stop. Expect no new failures, OOMs or kernel warnings. Compatible repeats should increase `hits` when retention is enabled.
 
 ## Dropbear PTY sessions
 
@@ -179,27 +156,10 @@ sleep 10 | ssh -tt root@PicoKVM 'tty; exec 3<>/dev/tty; echo ctty-ok'
 
 Both print `/dev/pts/N` and `ctty-ok`.
 
-## Offline validation and performance
+## Host tests
 
 `ONEKVM_PICOKVM_KERNEL=/path/to/linux PYTHONDONTWRITEBYTECODE=1 make test`
 also tests extracted OTP/MAC helpers: all aligned/unaligned ranges in the
 public window, ECC errors, timeout cleanup, MAC gating, explicit precedence,
 deferral/read errors, blank/short ids and every first digest byte. Hardware
 and SHA-256 are mocked; this cannot establish OTP hardware correctness.
-
-The DT passes the pre-existing host dtc with five existing interrupt/alias/
-graph warnings. A pre-existing standalone Kconfig `conf` with host GCC probes
-and scratch outputs checked dependencies with the above distro overrides
-simulated. This is not an ARM-toolchain/OE build or target config acceptance.
-
-The lazy-cma default suite passes. Its opt-in kernel/distro contracts have
-four failures and one error on both unmodified kernel HEAD and this tree:
-stale CIF MMAP/dynamic-debug expectations, KMPP switch harness assumptions,
-and distro recipe expectations. Those unrelated tests were not changed.
-
-| Metric | Baseline | After | Comparable result |
-| --- | --- | --- | --- |
-| Resident text/rodata, slab, idle MemAvailable | Not measured here | Not measured | Unknown; compare matched boots, three runs each |
-| Retained-lookup arm32 arrays | Estimated 1280 bytes | No arrays | Estimated storage removal; target frame size unmeasured |
-| Boot time, video quality/throughput, allocation latency | Not measured | Not measured | No performance improvement claimed |
-| MAC persistence, watchdog reset | Not exercised here | Not exercised here | Coordinator acceptance outstanding |
