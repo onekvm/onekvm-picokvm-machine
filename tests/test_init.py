@@ -4,7 +4,6 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import struct
 import subprocess
 import tempfile
 import unittest
@@ -94,8 +93,8 @@ class Storage(unittest.TestCase):
 
     def test_overlay_on_userdata_is_ready_before_switch_root(self):
         order = [
-            "ab_layout || fail",
-            'mount -t squashfs -o ro "$root" /rofs',
+            "storage_state || fail",
+            'mount -t squashfs -o ro "$root" /rofs || fail',
             "if ! mount_userdata; then",
             "mkdir -p /userdata/upper /userdata/work /userdata/storage",
             "/usr/lib/onekvm/initramfs-kernel-overlay /rofs /userdata /userdata/upper",
@@ -119,77 +118,86 @@ class Storage(unittest.TestCase):
         self.assertIn("|| echo", statement.replace("||    ", "|| "))
         self.assertNotRegex(statement, r"\bfail\b")
 
-    def test_userdata_is_created_and_formatted_only_by_the_storage_tool(self):
-        self.assertIn("chroot /rofs /usr/libexec/onekvm/picokvm-prepare-storage",
-                      function("prepare_userdata"))
-        source = (ROOT / "init").read_text()
-        for tool in ("mkfs", "sfdisk", "partx"):
-            self.assertNotIn(tool, source)
+    def test_partitions_and_userdata_are_changed_only_by_the_storage_tool(self):
+        self.assertIn('chroot /rofs /usr/libexec/onekvm/picokvm-prepare-storage "$@"',
+                      function("prepare_storage"))
+        self.assertIn("prepare_storage && mount -t ext4", function("mount_userdata"))
+        code = "\n".join(line for line in init_lines() if not line.lstrip().startswith("#"))
+        for tool in ("mkfs", "sfdisk", "partx", "dd "):
+            self.assertNotIn(tool, code)
+
+    def test_boot_is_mounted_read_write(self):
+        mount = (ROOT / "boot.mount").read_text().splitlines()
+        self.assertIn("Options=noatime", mount)
+        self.assertIn("What=/dev/mmcblk1p1", mount)
+
+    def test_the_layout_check_is_the_shared_one(self):
+        state = function("storage_state")
+        self.assertIn(". /usr/lib/onekvm/storage-layout.sh && . /usr/lib/onekvm/carrier-expand.sh", state)
+        self.assertIn('[ "$storage_media" = picokvm-sd ]', state)
+        self.assertIn("installed|carrier) ;;", state)
+        # A missing library must not end PID 1.
+        self.assertLess(state.index("[ -r /usr/lib/onekvm/carrier-expand.sh ]"),
+                        state.index(". /usr/lib/onekvm/storage-layout.sh"))
 
 
 class PrepareStorage(unittest.TestCase):
-    """picokvm-prepare-storage against a fake card, with the tools stubbed."""
+    """picokvm-prepare-storage with the shared storage functions and tools stubbed."""
 
-    def run_tool(self, card_sectors=60000000, p4_start=None, blkid_rc=2):
+    def run_tool(self, *args, media="picokvm-sd", select=0, grow=0, copy=0, userdata=True, blkid_rc=2, mkfs_rc=0):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
-            block, tools, calls = temp / "block", temp / "bin", temp / "calls"
-            (block / "mmcblk1").mkdir(parents=True)
-            (block / "mmcblk1" / "size").write_text("%d\n" % card_sectors)
+            tools, calls = temp / "bin", temp / "calls"
             tools.mkdir()
-            p4 = block / "mmcblk1p4"
-
-            def add_p4(start):
-                p4.mkdir()
-                (p4 / "start").write_text("%d\n" % start)
-                (temp / "mmcblk1p4").write_text("")
-
-            if p4_start is not None:
-                add_p4(p4_start)
+            if userdata:
+                (temp / "p4").write_text("")
+            library = temp / "storage.sh"
+            library.write_text(f"""
+onekvm_storage_select() {{ storage_media=$TEST_MEDIA; userdata={temp}/p4; return {select}; }}
+onekvm_carrier_grow_table() {{ echo "grow $*" >>"{calls}"; return {grow}; }}
+onekvm_carrier_copy_root_b() {{ echo "copy-root-b" >>"{calls}"; return {copy}; }}
+""")
             stubs = {
-                "sfdisk": f'printf "sfdisk %s <%s>\\n" "$*" "$(cat)" >>"{calls}"',
-                "partx": f'echo "partx $*" >>"{calls}"; mkdir -p "{p4}"; echo 1343488 >"{p4}/start"; '
-                         f': >"{temp}/mmcblk1p4"',
                 "blkid": f'echo "blkid $*" >>"{calls}"; exit {blkid_rc}',
-                "mkfs.ext4": f'echo "mkfs.ext4 $*" >>"{calls}"',
-                "sleep": ":",
+                "mkfs.ext4": f'echo "mkfs.ext4 $*" >>"{calls}"; exit {mkfs_rc}',
             }
             for name, body in stubs.items():
                 path = tools / name
                 path.write_text(f"#!/bin/sh\n{body}\n")
                 path.chmod(path.stat().st_mode | stat.S_IXUSR)
-            script = ((ROOT / "picokvm-prepare-storage").read_text()
-                      .replace("/sys/class/block", str(block))
-                      .replace("disk=/dev/mmcblk1", f"disk={temp}/mmcblk1")
-                      .replace('[ -b "$part" ]', '[ -e "$part" ]'))
-            result = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True,
-                                    env={"PATH": f"{tools}:{os.environ['PATH']}"})
+            source = (ROOT / "picokvm-prepare-storage").read_text()
+            loop = source[source.index("for library in"):source.index("done\n") + 5]
+            script = (source.replace(loop, f". {library}\n")
+                      .replace('[ -b "$userdata" ]', '[ -e "$userdata" ]'))
+            result = subprocess.run(["/bin/sh", "-c", script, "sh", *args], capture_output=True,
+                                    text=True, env={"PATH": f"{tools}:{os.environ['PATH']}",
+                                                    "TEST_MEDIA": media})
             lines = calls.read_text().replace(str(temp), "").splitlines() if calls.exists() else []
             return result.returncode, lines
 
-    def test_a_new_card_gets_userdata_up_to_its_end(self):
-        rc, calls = self.run_tool()
-        self.assertEqual(rc, 0)
-        self.assertEqual(calls, [
-            "sfdisk --no-reread --no-tell-kernel --wipe never --wipe-partitions never -q -N 4 "
-            "/mmcblk1 <start=1343488, type=83>",
-            "partx --add --nr 4 /mmcblk1",
-            "blkid -p -D /mmcblk1p4",
-            "mkfs.ext4 -q -F -L userdata -m 0 -E lazy_itable_init=1,lazy_journal_init=1 /mmcblk1p4",
-        ])
+    def test_a_new_card_gets_the_ab_layout_and_ext4_userdata(self):
+        self.assertEqual(self.run_tool(), (0, [
+            "grow 524288",
+            "blkid -p -D /p4",
+            "mkfs.ext4 -q -F -L userdata -m 0 -E lazy_itable_init=1,lazy_journal_init=1 /p4",
+        ]))
+
+    def test_the_first_boot_copies_root_b_before_userdata(self):
+        self.assertEqual(self.run_tool("--root-b", blkid_rc=0),
+                         (0, ["grow 524288", "copy-root-b", "blkid -p -D /p4"]))
 
     def test_existing_userdata_is_kept(self):
-        self.assertEqual(self.run_tool(p4_start=1343488, blkid_rc=0), (0, ["blkid -p -D /mmcblk1p4"]))
+        self.assertEqual(self.run_tool(blkid_rc=0), (0, ["grow 524288", "blkid -p -D /p4"]))
 
-    def test_a_blank_userdata_partition_is_formatted(self):
-        rc, calls = self.run_tool(p4_start=1343488)
-        self.assertEqual(rc, 0)
-        self.assertEqual(calls[-1].split()[0], "mkfs.ext4")
-
-    def test_other_partitions_and_small_cards_are_left_alone(self):
-        self.assertEqual(self.run_tool(p4_start=2758208), (1, []))
-        self.assertEqual(self.run_tool(card_sectors=1343488 + 524287), (1, []))
-        self.assertEqual(self.run_tool(p4_start=1343488, blkid_rc=4), (1, ["blkid -p -D /mmcblk1p4"]))
+    def test_each_failure_has_its_own_status(self):
+        self.assertEqual(self.run_tool(select=1), (1, []))
+        self.assertEqual(self.run_tool(media="go-sd"), (1, []))
+        self.assertEqual(self.run_tool("--root-b", grow=1), (1, ["grow 524288"]))
+        self.assertEqual(self.run_tool("--root-b", copy=1), (2, ["grow 524288", "copy-root-b"]))
+        # Root B is copied even when userdata cannot be used.
+        self.assertEqual(self.run_tool("--root-b", userdata=False), (3, ["grow 524288", "copy-root-b"]))
+        self.assertEqual(self.run_tool(blkid_rc=4), (3, ["grow 524288", "blkid -p -D /p4"]))
+        self.assertEqual(self.run_tool(mkfs_rc=1)[0], 3)
 
 
 class Checkpoints(unittest.TestCase):
@@ -254,20 +262,18 @@ class Recovery(unittest.TestCase):
 
     def test_recovery_runs_before_the_slot_root_and_after_the_layout_check(self):
         order = [
-            "ab_layout || fail",
+            "storage_state || fail",
             "boot_fat_check",
-            "first_boot_install || installed=",
-            'if [ -n "$installed" ] && [ ! -e /sys/class/block/mmcblk1p4 ] &&',
+            "first_boot_install",
             "recovery_check",
-            '[ -n "$installed" ] || fail',
-            'mount -t squashfs -o ro "$root" /rofs',
+            'mount -t squashfs -o ro "$root" /rofs || fail',
         ]
         positions = [self.index(text) for text in order]
         self.assertEqual(positions, sorted(positions))
-        # The new userdata partition is made with the slot root released again.
-        create = self.index('if [ -n "$installed" ] && [ ! -e /sys/class/block/mmcblk1p4 ]')
-        self.assertIn("umount /rofs || fail 'cannot release the slot root'",
-                      [line.strip() for line in init_lines()[create:create + 4]])
+        # The layout and userdata are made with the slot root released again.
+        install = function("first_boot_install")
+        self.assertLess(install.index("prepare_storage"),
+                        install.index("umount /rofs || fail 'cannot release the slot root'"))
 
     def test_board_hooks_draw_the_screen(self):
         check = function("recovery_check")
@@ -359,109 +365,110 @@ picokvm_recovery_addresses '  https://10.0.0.5/'
         self.assertEqual(status, "failed")
 
 
-def squashfs(size=8192, used=5000, magic=b"hsqs"):
-    data = bytearray(range(256)) * (size // 256) + bytearray(size % 256)
-    data[0:4] = magic
-    struct.pack_into("<Q", data, 40, used)
-    return bytes(data)
-
-
 @unittest.skipUnless(shutil.which("busybox"), "needs BusyBox, as in the initramfs")
 class FirstBootInstall(unittest.TestCase):
-    """The root image on the FAT becomes both slots before slot A boots."""
+    """A card written from the SD image gets its A/B layout and slot B before slot A boots."""
 
-    def install(self, root=None, slot="A", marker=True, broken_slot=False, splash="1"):
+    def install(self, state="carrier", slot="A", marker=True, p4=False, prepare_rc=0,
+                broken_fat=False, splash="1"):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             fat = temp / "fat"
             (fat / "onekvm").mkdir(parents=True)
             (fat / "boot-a.itb").write_bytes(b"fit" * 1000)
-            if root is not None:
-                (fat / "onekvm" / "root.squashfs").write_bytes(root)
             if marker:
                 (fat / "onekvm" / "install-b").write_text("copy\n")
-            for n in (2, 3):
-                (temp / f"p{n}").write_bytes(b"\xff" * 8192)
-            if broken_slot:
-                (temp / "p3").unlink()
-                (temp / "p3").mkdir()
+            if broken_fat:
+                (fat / ".boot-b.itb.new").mkdir()
+            block = temp / "block"
+            block.mkdir()
+            if p4:
+                (block / "mmcblk1p4").mkdir()
             tools = temp / "bin"
             tools.mkdir()
             busybox = shutil.which("busybox")
-            for applet in ("hexdump", "dd", "sha256sum", "stat", "rm", "cp", "mv", "cat", "mkdir",
-                           "printf", "tr"):
+            for applet in ("sha256sum", "rm", "cp", "mv", "cat", "mkdir", "printf", "tr"):
                 os.symlink(busybox, tools / applet)
-            for name in ("mount", "umount", "sync", "onekvm-boot-splash"):
+            for name, rc in (("mount", 0), ("umount", 0), ("sync", 0), ("onekvm-boot-splash", 0),
+                             ("chroot", prepare_rc)):
                 # One line per call: the install message has line breaks.
                 (tools / name).write_text(f'#!{busybox} sh\n'
                                           f'printf "%s\\n" "{name} $(printf %s "$*" | tr "\\n" "~")" '
-                                          f'>>{temp}/calls\n')
+                                          f'>>{temp}/calls\nexit {rc}\n')
                 (tools / name).chmod(0o755)
-            functions = [function(name) for name in ("bytes_hex", "squashfs_bytes", "install_roots",
-                                                     "install_slot_b", "first_boot_install")]
+            functions = [function(name) for name in ("fail", "prepare_storage", "install_slot_b",
+                                                     "first_boot_install")]
             script = (f"install_fat={fat}\n"
-                      "root_file=$install_fat/onekvm/root.squashfs\n"
                       "install_marker=$install_fat/onekvm/install-b\n"
                       + "\n".join(functions)
-                      + f"\nslot={slot}\nsplash={splash}\nfirst_boot_install\nrc=$?\nwait\necho rc=$rc\n")
-            script = (script.replace("/dev/mmcblk1p$part", f"{temp}/p$part")
+                      + f"\nslot={slot}\nsplash={splash}\ncarrier_state={state}\nroot=/dev/mmcblk1p2\n"
+                      "first_boot_install\nrc=$?\nwait\necho rc=$rc\n")
+            script = (script.replace("/sys/class/block/", f"{block}/")
                       .replace("/proc/sys/vm/drop_caches", f"{temp}/drop"))
             out = subprocess.run([busybox, "sh", "-c", script], env={"PATH": str(tools)},
                                  capture_output=True, text=True, check=True).stdout
-            calls = (temp / "calls").read_text().splitlines() if (temp / "calls").exists() else []
-            slots = [(temp / f"p{n}").read_bytes() if (temp / f"p{n}").is_file() else None
-                     for n in (2, 3)]
+            calls = (temp / "calls").read_text().replace(str(temp), "").splitlines() \
+                if (temp / "calls").exists() else []
             files = sorted(str(path.relative_to(fat)) for path in fat.rglob("*") if path.is_file())
             boot_b = (fat / "boot-b.itb").read_bytes() if (fat / "boot-b.itb").exists() else None
-            return int(out.split("rc=")[-1]), slots, files, boot_b, calls
+            return int(out.split("rc=")[-1]), out, files, boot_b, calls
 
-    def test_the_root_image_becomes_both_slots_and_slot_b_gets_the_fit(self):
-        root = squashfs()
-        rc, slots, files, boot_b, calls = self.install(root)
+    def test_a_new_card_gets_the_layout_root_b_and_the_slot_b_fit(self):
+        rc, _, files, boot_b, calls = self.install()
         self.assertEqual(rc, 0)
-        self.assertEqual(slots, [root, root])
         self.assertEqual(files, ["boot-a.itb", "boot-b.itb"])
         self.assertEqual(boot_b, b"fit" * 1000)
+        self.assertIn("chroot /rofs /usr/libexec/onekvm/picokvm-prepare-storage --root-b", calls)
         splash = [call for call in calls if call.startswith("onekvm-boot-splash")]
-        self.assertEqual(splash[0], "onekvm-boot-splash finish")
-        self.assertEqual(splash[1], "onekvm-boot-splash --message "
-                         "Installing OneKVM~~Do not disconnect power. message")
-        self.assertEqual(splash[2:], ["onekvm-boot-splash --progress initramfs boot",
-                                      "onekvm-boot-splash animate"])
-        self.assertEqual(calls[-3], "umount " + calls[0].split()[-1])
+        self.assertEqual(splash, ["onekvm-boot-splash finish",
+                                  "onekvm-boot-splash --message Installing OneKVM~~Do not disconnect power. message",
+                                  "onekvm-boot-splash --progress initramfs boot",
+                                  "onekvm-boot-splash animate"])
+        # The slot root is released before the FAT is written.
+        self.assertLess(calls.index("umount /rofs"), calls.index("mount -o remount,rw /fat"))
+        self.assertEqual(calls[-3], "umount /fat")
 
-    def test_a_failed_write_keeps_the_root_image_for_the_next_boot(self):
-        rc, _, files, boot_b, _ = self.install(squashfs(), broken_slot=True)
-        self.assertEqual(rc, 1)
-        self.assertEqual(files, ["boot-a.itb", "onekvm/install-b", "onekvm/root.squashfs"])
-        self.assertIsNone(boot_b)
+    def test_slot_b_keeps_its_marker_until_root_b_is_copied(self):
+        for prepare_rc in (1, 2):
+            with self.subTest(prepare_rc=prepare_rc):
+                rc, out, files, boot_b, _ = self.install(prepare_rc=prepare_rc)
+                self.assertEqual(rc, 0)
+                self.assertEqual(files, ["boot-a.itb", "onekvm/install-b"])
+                self.assertIsNone(boot_b)
+                self.assertIn("retrying at the next boot", out)
 
-    def test_bad_root_images_are_not_written(self):
-        for root in (squashfs(magic=b"sqsh"), squashfs(size=5000, used=4000),
-                     squashfs(used=9000), squashfs(used=0)):
-            rc, slots, files, _, _ = self.install(root)
-            self.assertEqual(rc, 1)
-            self.assertEqual(slots, [b"\xff" * 8192] * 2)
-            self.assertIn("onekvm/root.squashfs", files)
-
-    def test_an_installed_root_still_gets_slot_b(self):
-        rc, slots, files, boot_b, _ = self.install(None)
+    def test_slot_b_is_installed_on_a_card_too_small_for_userdata(self):
+        rc, out, files, _, _ = self.install(prepare_rc=3)
         self.assertEqual(rc, 0)
-        self.assertEqual(slots, [b"\xff" * 8192] * 2)
         self.assertEqual(files, ["boot-a.itb", "boot-b.itb"])
-        self.assertEqual(boot_b, b"fit" * 1000)
+        self.assertIn("cannot create the userdata partition", out)
+
+    def test_a_failed_fit_copy_keeps_the_marker(self):
+        rc, out, files, boot_b, _ = self.install(state="installed", p4=True, broken_fat=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("onekvm/install-b", files)
+        self.assertIsNone(boot_b)
+        self.assertIn("slot B install failed", out)
 
     def test_an_installed_card_boots_without_the_install_screen(self):
-        rc, _, files, _, calls = self.install(None, marker=False)
+        rc, _, files, _, calls = self.install(state="installed", marker=False, p4=True)
         self.assertEqual(rc, 0)
         self.assertEqual(files, ["boot-a.itb"])
         self.assertEqual([call.split()[0] for call in calls], ["mount", "umount"])
 
-    def test_only_slot_a_installs(self):
-        rc, slots, files, _, calls = self.install(squashfs(), slot="B")
+    def test_a_card_without_userdata_gets_it_quietly(self):
+        for slot in ("A", "B"):
+            with self.subTest(slot=slot):
+                rc, _, files, _, calls = self.install(state="installed", marker=False, slot=slot)
+                self.assertEqual(rc, 0)
+                self.assertIn("chroot /rofs /usr/libexec/onekvm/picokvm-prepare-storage", calls)
+                self.assertFalse([call for call in calls if call.startswith("onekvm-boot-splash")])
+
+    def test_only_slot_a_copies_slot_b(self):
+        rc, _, files, _, calls = self.install(state="installed", slot="B", p4=True)
         self.assertEqual(rc, 0)
-        self.assertEqual(slots, [b"\xff" * 8192] * 2)
         self.assertEqual(calls, [])
+        self.assertIn("onekvm/install-b", files)
 
 
 if __name__ == "__main__":
