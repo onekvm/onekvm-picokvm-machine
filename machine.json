@@ -2,6 +2,7 @@
   "machine": "picokvm",
   "vendor": "Luckfox",
   "name": "PicoKVM",
+  "update_repository": "onekvm/onekvm-release-picokvm",
   "capabilities": {
     "audio": true,
     "h264_high": true,

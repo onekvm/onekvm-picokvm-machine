@@ -7,11 +7,18 @@ the whole boot screen, with an empty bar, for the PicoKVM U-Boot.
 """
 
 import argparse
+import os
 from pathlib import Path
+import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).resolve().parent
+SHARED = HERE.parents[1] / "onekvm-system-lifecycle" / "boot-splash"
+sys.path.insert(0, os.environ.get("ONEKVM_BOOT_SPLASH_DIR", str(SHARED)))
+
+from generate_assets import load_logo
+
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 # Keep in step with onekvm-boot-splash.c.
@@ -39,17 +46,6 @@ def runs_of(image):
         else:
             runs.append([1, color])
     return runs
-
-
-def logo():
-    mark = Image.open(HERE / "logo.png").convert("RGBA")
-    mark = mark.crop(mark.getbbox())
-    mark = mark.resize(
-        (LOGO_WIDTH, round(LOGO_WIDTH * mark.height / mark.width)), Image.Resampling.LANCZOS
-    )
-    image = Image.new("RGB", mark.size, BACKGROUND)
-    image.paste(mark, (0, 0), mark)
-    return image
 
 
 def caption(text):
@@ -131,7 +127,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uboot-header", type=Path)
     args = parser.parse_args()
-    assets = [("logo_boot", logo()), ("starting", caption("Starting up"))]
+    assets = [("logo_boot", load_logo(LOGO_WIDTH)), ("starting", caption("Starting up"))]
     write_assets(assets)
     if args.uboot_header:
         write_uboot_header(args.uboot_header, assets)
