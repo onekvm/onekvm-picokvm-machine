@@ -12,7 +12,7 @@ Machine files for the Luckfox PicoKVM (Rockchip RV1106, ARMv7), built by
 | `onekvm-picokvm-init` | `init` | Initramfs `/init`: continues the U-Boot boot screen and keeps its bar moving, runs the OneKVM Recovery check, mounts the root of the slot U-Boot loaded and starts systemd |
 | `onekvm-boot-splash` | `boot-splash/` | Boot screen, boot bar and its animator on the panel, for the initramfs, the root system and the screen service; the Recovery and installing screens |
 | `onekvm-boot-progress` | `boot-splash/systemd/` | Units that advance the boot bar while the root system starts |
-| `onekvm-machine-picokvm` | `machine`, `machine.json`, `edid/`, `picokvm-prepare-storage`, `boot.mount` | Machine identity and online update repository; the initramfs runs `picokvm-prepare-storage` to complete the A/B layout of a newly written card and to create and format userdata; `/boot` |
+| `onekvm-machine-picokvm` | `machine`, `machine.json`, `picokvm-prepare-storage`, `boot.mount` | Machine identity and online update repository; the initramfs runs `picokvm-prepare-storage` to complete the A/B layout of a newly written card and to create and format userdata; `/boot` |
 
 The SD image comes from the shared builder in `onekvm-system-lifecycle`
 (`storage/build-image.py`, profile `picokvm-sd`); the `onekvm-boot-success`
@@ -132,19 +132,15 @@ Pillow nor fonts.
 
 ## EDID presets
 
-`onekvm-machine-picokvm` installs `edid/*.edid.bin` in
-`/usr/share/onekvm/edid/presets/`, next to the `factory.edid.bin` and
-`1080p60.edid.bin` every machine shares (`onekvm-machine-files.inc` in
-`onekvm-distro`). The 60 Hz presets run from 640×480 to 1920×1080 in the
-1:1, 5:4, 4:3, 3:2, 16:10, 16:9, 17:9, 21:9 and 32:9 groups, limited to what
+`onekvm-machine-picokvm` installs the presets maintained in `onekvm-distro`
+under `/usr/share/onekvm/edid/presets/`, including `factory.edid.bin` and
+`1080p60.edid.bin`, which all machines share. The 60 Hz presets run from
+640×480 to 1920×1080 in the 1:1, 5:4, 4:3, 3:2, 16:10, 16:9, 17:9, 21:9
+and 32:9 groups, limited to what
 both capture bridges take: TC358743 accepts 640×350 up to 165 MHz, its four
 CSI lanes stop below 1080p90, and the encoder takes at most 1920×1080. Each
 preset has its own PnP product ID, so Windows does not reuse an EDID it cached
 for another preset.
-
-`python3 tools/generate-edid.py` regenerates `edid/`. `tools/edid_modes.py`
-is shared with the NanoKVM and NanoKVM Pro machine repositories; keep the
-copies identical.
 
 ## Tests
 
