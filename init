@@ -45,6 +45,17 @@ bytes_hex() {
     hexdump -v -s "$2" -n "$3" -e '1/1 "%02x"' "$1" 2>/dev/null
 }
 
+mount_slot_root() (
+    if [ "$(bytes_hex "$1" 0 4)" = 68737173 ]; then
+        fstype=squashfs
+    elif [ "$(bytes_hex "$1" 1024 4)" = e2e1f5e0 ]; then
+        fstype=erofs
+    else
+        return 1
+    fi
+    mount -t "$fstype" -o ro "$1" /rofs
+)
+
 # The A/B layout, or a card written from the SD image whose first boot has not
 # completed it: disk ID, boot partition and root A at their final offsets.
 # Sets carrier_state (installed or carrier) and the storage-layout variables.
@@ -136,7 +147,7 @@ first_boot_install() {
         onekvm-boot-splash --message "$(printf 'Installing OneKVM\n\nDo not disconnect power.')" message || :
     fi
     rc=0
-    if mount -t squashfs -o ro "$root" /rofs; then
+    if mount_slot_root "$root"; then
         prepare_storage ${marker:+--root-b} || rc=$?
         umount /rofs || fail 'cannot release the slot root'
     else
@@ -252,7 +263,7 @@ storage_state || fail 'SD card is not the OneKVM PicoKVM A/B layout'
 boot_fat_check
 first_boot_install
 recovery_check
-mount -t squashfs -o ro "$root" /rofs || fail "slot $slot root mount failed"
+mount_slot_root "$root" || fail "slot $slot root mount failed"
 # userdata (mmcblk1p4) holds the writable layer, /data and /mnt/storage.
 if ! mount_userdata; then
     # Settings are not kept, but the device stays reachable and userdata is

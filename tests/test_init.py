@@ -17,8 +17,9 @@ def init_lines():
 
 def function(name):
     lines = init_lines()
-    start = lines.index(f"{name}() {{")
-    return "\n".join(lines[start:lines.index("}", start) + 1])
+    start = next(i for i, line in enumerate(lines) if line.startswith(f"{name}() "))
+    end = lines.index("}" if lines[start].endswith("{") else ")", start)
+    return "\n".join(lines[start:end + 1])
 
 
 def checkpoints():
@@ -93,7 +94,7 @@ class Storage(unittest.TestCase):
     def test_overlay_on_userdata_is_ready_before_switch_root(self):
         order = [
             "storage_state || fail",
-            'mount -t squashfs -o ro "$root" /rofs || fail',
+            'mount_slot_root "$root" || fail',
             "if ! mount_userdata; then",
             "mkdir -p /userdata/upper /userdata/work /userdata/storage",
             "/usr/lib/onekvm/initramfs-kernel-overlay /rofs /userdata /userdata/upper",
@@ -247,7 +248,7 @@ class Recovery(unittest.TestCase):
             "boot_fat_check",
             "first_boot_install",
             "recovery_check",
-            'mount -t squashfs -o ro "$root" /rofs || fail',
+            'mount_slot_root "$root" || fail',
         ]
         positions = [self.index(text) for text in order]
         self.assertEqual(positions, sorted(positions))
@@ -351,7 +352,7 @@ class FirstBootInstall(unittest.TestCase):
     """A card written from the SD image gets its A/B layout and slot B before slot A boots."""
 
     def install(self, state="carrier", slot="A", marker=True, p4=False, prepare_rc=0,
-                broken_fat=False, splash="1"):
+                broken_fat=False, splash="1", fstype="squashfs"):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             fat = temp / "fat"
@@ -365,10 +366,15 @@ class FirstBootInstall(unittest.TestCase):
             block.mkdir()
             if p4:
                 (block / "mmcblk1p4").mkdir()
+            root_image = temp / "root.img"
+            if fstype == "erofs":
+                root_image.write_bytes(bytes(1024) + b"\xe2\xe1\xf5\xe0")
+            else:
+                root_image.write_bytes(b"hsqs")
             tools = temp / "bin"
             tools.mkdir()
             busybox = shutil.which("busybox")
-            for applet in ("sha256sum", "rm", "cp", "mv", "cat", "mkdir", "printf", "tr"):
+            for applet in ("sha256sum", "rm", "cp", "mv", "cat", "mkdir", "printf", "tr", "hexdump"):
                 os.symlink(busybox, tools / applet)
             for name, rc in (("mount", 0), ("umount", 0), ("sync", 0), ("onekvm-boot-splash", 0),
                              ("chroot", prepare_rc)):
@@ -377,12 +383,12 @@ class FirstBootInstall(unittest.TestCase):
                                           f'printf "%s\\n" "{name} $(printf %s "$*" | tr "\\n" "~")" '
                                           f'>>{temp}/calls\nexit {rc}\n')
                 (tools / name).chmod(0o755)
-            functions = [function(name) for name in ("fail", "prepare_storage", "install_slot_b",
-                                                     "first_boot_install")]
+            functions = [function(name) for name in ("fail", "bytes_hex", "mount_slot_root",
+                                                     "prepare_storage", "install_slot_b", "first_boot_install")]
             script = (f"install_fat={fat}\n"
                       "install_marker=$install_fat/onekvm/install-b\n"
                       + "\n".join(functions)
-                      + f"\nslot={slot}\nsplash={splash}\ncarrier_state={state}\nroot=/dev/mmcblk1p2\n"
+                      + f"\nslot={slot}\nsplash={splash}\ncarrier_state={state}\nroot={root_image}\n"
                       "first_boot_install\nrc=$?\nwait\necho rc=$rc\n")
             script = (script.replace("/sys/class/block/", f"{block}/")
                       .replace("/proc/sys/vm/drop_caches", f"{temp}/drop"))
@@ -408,6 +414,12 @@ class FirstBootInstall(unittest.TestCase):
         # The slot root is released before the FAT is written.
         self.assertLess(calls.index("umount /rofs"), calls.index("mount -o remount,rw /fat"))
         self.assertEqual(calls[-3], "umount /fat")
+
+    def test_first_boot_installs_slot_b_from_an_erofs_root(self):
+        rc, _, files, _, calls = self.install(fstype="erofs")
+        self.assertEqual(rc, 0)
+        self.assertEqual(files, ["boot-a.itb", "boot-b.itb"])
+        self.assertIn("mount -t erofs -o ro /root.img /rofs", calls)
 
     def test_slot_b_keeps_its_marker_until_root_b_is_copied(self):
         for prepare_rc in (1, 2):
