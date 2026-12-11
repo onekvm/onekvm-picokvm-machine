@@ -126,9 +126,9 @@ class Storage(unittest.TestCase):
         for tool in ("mkfs", "sfdisk", "partx", "dd "):
             self.assertNotIn(tool, code)
 
-    def test_boot_is_mounted_read_write(self):
+    def test_boot_is_mounted_read_write_for_root_only(self):
         mount = (ROOT / "boot.mount").read_text().splitlines()
-        self.assertIn("Options=noatime", mount)
+        self.assertIn("Options=noatime,fmask=0177,dmask=0077", mount)
         self.assertIn("What=/dev/mmcblk1p1", mount)
 
     def test_the_layout_check_is_the_shared_one(self):

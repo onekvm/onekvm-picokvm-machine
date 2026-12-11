@@ -7,4 +7,4 @@ Description=Boot partition (boot images, boot-slot and Recovery files)
 What=/dev/mmcblk1p1
 Where=/boot
 Type=vfat
-Options=noatime
+Options=noatime,fmask=0177,dmask=0077
