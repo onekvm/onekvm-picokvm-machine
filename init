@@ -46,6 +46,11 @@ bytes_hex() {
 }
 
 mount_slot_root() (
+    if [ -e /proc/device-tree/onekvm,root-verity ] || command -v onekvm-root-verity >/dev/null 2>&1; then
+        mapped=$(onekvm-root-verity open "$1") || return 1
+        trap 'onekvm-root-verity close' EXIT
+        set -- "$mapped"
+    fi
     if [ "$(bytes_hex "$1" 0 4)" = 68737173 ]; then
         fstype=squashfs
     elif [ "$(bytes_hex "$1" 1024 4)" = e2e1f5e0 ]; then
@@ -53,7 +58,8 @@ mount_slot_root() (
     else
         return 1
     fi
-    mount -t "$fstype" -o ro "$1" /rofs
+    mount -t "$fstype" -o ro "$1" /rofs || return 1
+    trap - EXIT
 )
 
 # The A/B layout, or a card written from the SD image whose first boot has not
@@ -147,9 +153,19 @@ first_boot_install() {
         onekvm-boot-splash --message "$(printf 'Installing OneKVM\n\nDo not disconnect power.')" message || :
     fi
     rc=0
+    # The chroot cannot access the initramfs mapper. Pass the authenticated
+    # boot payload length along to the A-to-B copy.
+    if [ -e /proc/device-tree/onekvm,root-verity ] || command -v onekvm-root-verity >/dev/null 2>&1; then
+        ONEKVM_VERITY_BYTES=$(onekvm-root-verity size) || fail 'invalid protected root size'
+        export ONEKVM_VERITY_BYTES
+    fi
     if mount_slot_root "$root"; then
         prepare_storage ${marker:+--root-b} || rc=$?
         umount /rofs || fail 'cannot release the slot root'
+        if [ -e /proc/device-tree/onekvm,root-verity ] || command -v onekvm-root-verity >/dev/null 2>&1; then
+            onekvm-root-verity close || fail 'cannot release the slot mapping'
+            unset ONEKVM_VERITY_BYTES
+        fi
     else
         rc=1
     fi
